@@ -1,279 +1,282 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { 
-  BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer 
+import { useLanguage } from '../context/LanguageContext';
+import {
+  BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer
 } from 'recharts';
-import { 
-  LogOut, Store, UserPlus, Trash2, Bell, Check, Edit2, 
-  Plus, IndianRupee, ShoppingBag, TrendingUp, AlertTriangle, X,
-  Volume2, VolumeX, Square, Building2, ChevronDown, Radio,
-  Sparkles, MapPin, Phone, Clock, Layers
+import {
+  LayoutDashboard, Package, Boxes, ShoppingCart, Users, Truck,
+  FileUp, Bell, FileBarChart2, Settings, LogOut, Store,
+  Building2, ChevronDown, Plus, Menu, X, Volume2, VolumeX,
+  Square, IndianRupee, ShoppingBag, AlertTriangle,
+  Clock, MessageSquare, CheckCircle2, AlertCircle, Globe
 } from 'lucide-react';
 import { useVoiceAlert } from '../hooks/useVoiceAlert';
+import { getTodayISTInput } from '../utils/datetime';
+import { calculateMarginPricing } from '../utils/pricing';
+import ProductsInventoryTab from '../components/owner/ProductsInventoryTab';
+import SalesTab from '../components/owner/SalesTab';
+import WorkersTab from '../components/owner/WorkersTab';
+import MerchantsTab from '../components/owner/MerchantsTab';
+import PurchaseBillTab from '../components/owner/PurchaseBillTab';
+import NotificationsTab from '../components/owner/NotificationsTab';
+import ReportsTab from '../components/owner/ReportsTab';
+import SettingsTab from '../components/owner/SettingsTab';
+import OrderApprovalModal from '../components/owner/OrderApprovalModal';
 
-const colors = ['#6366f1', '#a855f7', '#ec4899', '#f43f5e', '#10b981', '#f59e0b', '#06b6d4', '#14b8a6'];
+const CHART_COLORS = ['#6366f1', '#a855f7', '#10b981', '#f59e0b', '#ec4899', '#06b6d4', '#f43f5e', '#14b8a6'];
+
+const EMPTY_PRODUCT_FORM = {
+  name: '',
+  category: '',
+  cost_price: '',
+  selling_price: '',
+  quantity_in_stock: '',
+  low_stock_threshold: '5',
+  reorder_quantity: '',
+  unit: 'units',
+  merchant_id: '',
+  sku: '',
+  branch_id: ''
+};
 
 const OwnerDashboard = () => {
-  const { user, logout } = useAuth();
-  
-  // Voice Alert Hook
+  const { user, logout, updatePreferences } = useAuth();
+  const {
+    language: appLanguage,
+    syncFromUserIfUnset,
+    meta: langMeta,
+    t,
+    tUnit,
+    tError,
+    formatDate,
+    formatCurrency,
+    formatNumber
+  } = useLanguage();
+
+  // Sync user's DB preference only if no language is already saved in localStorage
+  useEffect(() => {
+    if (user?.voice_language) {
+      syncFromUserIfUnset(user.voice_language);
+    }
+  }, [user?.voice_language, syncFromUserIfUnset]);
+
+  const NAV_ITEMS = [
+    { id: 'overview', label: t('nav.overview'), icon: LayoutDashboard },
+    { id: 'products', label: t('nav.products'), icon: Package },
+    { id: 'inventory', label: t('nav.inventory'), icon: Boxes },
+    { id: 'sales', label: t('nav.sales'), icon: ShoppingCart },
+    { id: 'workers', label: t('nav.workers'), icon: Users },
+    { id: 'merchants', label: t('nav.merchants'), icon: Truck },
+    { id: 'bills', label: t('nav.bills'), icon: FileUp },
+    { id: 'notifications', label: t('nav.notifications'), icon: Bell },
+    { id: 'reports', label: t('nav.reports'), icon: FileBarChart2 },
+    { id: 'settings', label: t('nav.settings'), icon: Settings }
+  ];
+
+  // Navigation & layout
+  const [activeTab, setActiveTab] = useState('overview');
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [branchDropdownOpen, setBranchDropdownOpen] = useState(false);
+
+  // Toast
+  const [toast, setToast] = useState({ type: '', text: '' });
+  const showToast = useCallback((text, type = 'success') => {
+    setToast({ text, type });
+    setTimeout(() => setToast({ text: '', type: '' }), 5500);
+  }, []);
+
+  // Voice Engine synchronized with global app language (never silently switches languages)
   const {
     isSpeaking,
-    isMuted,
-    autoAnnounce,
-    toggleMute,
-    toggleAutoAnnounce,
+    enabled: voiceEnabled,
+    lastError: voiceError,
+    lastPlayedInfo: voiceLastPlayedInfo,
+    serverTtsConfigured,
+    serverTtsProvider,
+    availableLanguages,
+    detectedVoices,
+    browserInfo,
+    voicesChangedCount,
     stop: stopSpeaking,
-    speakNotification,
     speakProductAlert,
+    speakNotification,
     speakAllAlerts,
-    testVoice
-  } = useVoiceAlert();
+    speakSaleAlert,
+    speakOrderReminder,
+    testVoice,
+    refreshVoices
+  } = useVoiceAlert(
+    user?.voice_enabled ?? true,
+    appLanguage,
+    (errMsg) => showToast(errMsg, 'error'),
+    (okMsg) => showToast(okMsg, 'success')
+  );
 
-  // Multi-Branch States
+  const targetProfitMargin = user?.target_profit_margin ?? 40;
+
+  // Data States
   const [branches, setBranches] = useState([]);
   const [activeBranchId, setActiveBranchId] = useState(null);
-  const [branchDropdownOpen, setBranchDropdownOpen] = useState(false);
-  const [showAddBranch, setShowAddBranch] = useState(false);
-  const [branchForm, setBranchForm] = useState({
-    shop_name: '',
-    branch_name: '',
-    address: '',
-    contact: '',
-    tax_id: '',
-    hours: ''
-  });
-
-  // Cross-branch stock alerts
-  const [allBranchAlerts, setAllBranchAlerts] = useState([]);
-  const [voiceScope, setVoiceScope] = useState('current'); // 'current' | 'all'
-  const [notifScope, setNotifScope] = useState('all'); // 'all' | 'current'
-
-  // Dashboard Data States
   const [shop, setShop] = useState(null);
   const [products, setProducts] = useState([]);
   const [workers, setWorkers] = useState([]);
+  const [merchants, setMerchants] = useState([]);
   const [notifications, setNotifications] = useState([]);
+  const [allBranchAlerts, setAllBranchAlerts] = useState([]);
+  const [todaySalesSnapshot, setTodaySalesSnapshot] = useState({ worker_totals: [], overall: { total_sales: 0, total_transactions: 0 } });
   const [summary, setSummary] = useState({
-    today: { profit: 0, units_sold: 0 },
-    thisMonth: { profit: 0, units_sold: 0 },
+    today: { revenue: 0, cost: 0, profit: 0, units_sold: 0 },
+    thisMonth: { revenue: 0, cost: 0, profit: 0, units_sold: 0 },
+    total: { revenue: 0, cost: 0, profit: 0, units_sold: 0, estimated_sales_count: 0 },
+    inventoryExpected: { purchase_cost: 0, selling_value: 0, markup_percent: 40, expected_profit: 0, expected_selling_value: 0, at_cost_product_count: 0 },
     chartData: []
   });
-  
-  // UI States
-  const [bellOpen, setBellOpen] = useState(false);
-  const [editingProduct, setEditingProduct] = useState(null);
+
+  // Modals & forms
+  const [showAddBranch, setShowAddBranch] = useState(false);
+  const [branchForm, setBranchForm] = useState({ shop_name: '', branch_name: '', address: '', contact: '', tax_id: '', hours: '' });
+  const [shopForm, setShopForm] = useState({ shop_name: '', branch_name: '', address: '', contact: '', tax_id: '', hours: '' });
   const [showAddProduct, setShowAddProduct] = useState(false);
-  const [showAddWorker, setShowAddWorker] = useState(false);
-  const [unreadCount, setUnreadCount] = useState(0);
+  const [productForm, setProductForm] = useState(EMPTY_PRODUCT_FORM);
+  const [editingProduct, setEditingProduct] = useState(null);
+  const [orderModalItem, setOrderModalItem] = useState(null);
+  const [ordersRefreshKey, setOrdersRefreshKey] = useState(0);
 
-  // Form States
-  const [shopForm, setShopForm] = useState({ 
-    shop_name: '', 
-    branch_name: '', 
-    address: '', 
-    contact: '', 
-    tax_id: '', 
-    hours: '' 
-  });
-  const [productForm, setProductForm] = useState({ 
-    name: '', 
-    category: '', 
-    cost_price: '', 
-    selling_price: '', 
-    quantity_in_stock: '', 
-    low_stock_threshold: '5',
-    branch_id: ''
-  });
-  const [workerForm, setWorkerForm] = useState({ 
-    name: '', 
-    username: '', 
-    password: '',
-    branch_id: ''
-  });
-  
-  // Toast notifications messages
-  const [toast, setToast] = useState({ type: '', text: '' });
-  const hasAutoAnnouncedRef = useRef(false);
-
-  const showToast = (text, type = 'success') => {
-    setToast({ text, type });
-    setTimeout(() => setToast({ text: '', type: '' }), 4000);
-  };
-
-  // Fetch all dashboard & branch data
-  const fetchDashboardData = async (targetBranchId = null) => {
+  // Load all dashboard data
+  const fetchDashboardData = useCallback(async (targetBranchId = null) => {
     try {
-      // 1. Fetch all branches
       const branchesRes = await fetch('/api/branches');
       let currentActiveId = targetBranchId;
       if (branchesRes.ok) {
-        const branchesData = await branchesRes.json();
-        setBranches(branchesData.branches || []);
-        if (!currentActiveId) {
-          currentActiveId = branchesData.active_branch_id;
-        }
+        const bData = await branchesRes.json();
+        setBranches(bData.branches || []);
+        if (!currentActiveId) currentActiveId = bData.active_branch_id;
         setActiveBranchId(currentActiveId);
       }
 
-      // 2. Fetch cross-branch stock alerts (for voice & alerts center)
-      const allAlertsRes = await fetch('/api/branches/all-stock-alerts');
-      let loadedAllAlerts = [];
+      const q = currentActiveId ? `?branch_id=${currentActiveId}` : '';
+
+      const [
+        allAlertsRes,
+        shopRes,
+        prodRes,
+        workersRes,
+        merchRes,
+        notifRes,
+        summaryRes,
+        todaySalesRes
+      ] = await Promise.all([
+        fetch('/api/branches/all-stock-alerts'),
+        fetch(`/api/shop${q}`),
+        fetch(`/api/products${q}`),
+        fetch('/api/shop/workers'),
+        fetch('/api/merchants'),
+        fetch('/api/notifications?all_branches=true'),
+        fetch(`/api/sales/summary${q}`),
+        fetch(`/api/sales/records${q}&scope=today`)
+      ]);
+
       if (allAlertsRes.ok) {
-        const alertsData = await allAlertsRes.json();
-        loadedAllAlerts = alertsData.alerts || [];
-        setAllBranchAlerts(loadedAllAlerts);
+        const aData = await allAlertsRes.json();
+        setAllBranchAlerts(aData.alerts || []);
       }
-
-      // 3. Fetch active branch shop details
-      const shopQuery = currentActiveId ? `?branch_id=${currentActiveId}` : '';
-      const shopRes = await fetch(`/api/shop${shopQuery}`);
       if (shopRes.ok) {
-        const shopData = await shopRes.json();
-        setShop(shopData);
+        const sData = await shopRes.json();
+        setShop(sData);
         setShopForm({
-          shop_name: shopData.shop_name || '',
-          branch_name: shopData.branch_name || 'Main Branch',
-          address: shopData.address || '',
-          contact: shopData.contact || '',
-          tax_id: shopData.tax_id || '',
-          hours: shopData.hours || ''
+          shop_name: sData.shop_name || '',
+          branch_name: sData.branch_name || 'Main Branch',
+          address: sData.address || '',
+          contact: sData.contact || '',
+          tax_id: sData.tax_id || '',
+          hours: sData.hours || ''
         });
-        setBranchForm(prev => ({
-          ...prev,
-          shop_name: shopData.shop_name || ''
-        }));
+        setBranchForm(prev => ({ ...prev, shop_name: sData.shop_name || '' }));
       }
-
-      // 4. Products for active branch
-      const prodRes = await fetch(`/api/products${shopQuery}`);
-      if (prodRes.ok) {
-        const prodData = await prodRes.json();
-        setProducts(prodData);
-      }
-
-      // 5. Workers list (with branch details)
-      const workersRes = await fetch(`/api/shop/workers`);
-      if (workersRes.ok) {
-        const workersData = await workersRes.json();
-        setWorkers(workersData);
-      }
-
-      // 6. Notifications (fetch with all_branches=true so owner sees all)
-      const notifRes = await fetch(`/api/notifications?all_branches=true`);
-      if (notifRes.ok) {
-        const notifData = await notifRes.json();
-        setNotifications(notifData);
-        setUnreadCount(notifData.filter(n => !n.is_read).length);
-
-        // Auto announce low stock if enabled and not already announced on this visit
-        if (autoAnnounce && !isMuted && !hasAutoAnnouncedRef.current) {
-          const unreadAlerts = notifData.filter(n => !n.is_read);
-          if (unreadAlerts.length > 0) {
-            hasAutoAnnouncedRef.current = true;
-            // Short delay so browser UI finishes rendering
-            setTimeout(() => {
-              speakAllAlerts(unreadAlerts, shop?.branch_name || 'Main Branch', true);
-            }, 800);
-          }
-        }
-      }
-
-      // 7. Sales summary metrics for active branch
-      const summaryRes = await fetch(`/api/sales/summary${shopQuery}`);
-      if (summaryRes.ok) {
-        const summaryData = await summaryRes.json();
-        setSummary(summaryData);
-      }
+      if (prodRes.ok) setProducts(await prodRes.json());
+      if (workersRes.ok) setWorkers(await workersRes.json());
+      if (merchRes.ok) setMerchants(await merchRes.json());
+      if (notifRes.ok) setNotifications(await notifRes.json());
+      if (summaryRes.ok) setSummary(await summaryRes.json());
+      if (todaySalesRes.ok) setTodaySalesSnapshot(await todaySalesRes.json());
     } catch (err) {
-      console.error('Error fetching owner data:', err);
+      console.error('Error loading dashboard data:', err);
     }
-  };
+  }, []);
 
   useEffect(() => {
     fetchDashboardData();
-  }, []);
+  }, [fetchDashboardData]);
 
-  // Switch Active Branch
+  useEffect(() => {
+    if (activeTab === 'overview' && activeBranchId) {
+      fetchDashboardData(activeBranchId);
+    }
+  }, [activeTab, activeBranchId, fetchDashboardData]);
+
+  // Branch switch
   const handleSwitchBranch = async (branchId) => {
     try {
-      const response = await fetch(`/api/branches/switch/${branchId}`, {
-        method: 'POST'
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || 'Failed to switch branch.');
-
+      const res = await fetch(`/api/branches/switch/${branchId}`, { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || t('owner.toastSwitchFailed'));
       setActiveBranchId(branchId);
       setBranchDropdownOpen(false);
-      showToast(`Switched active branch to "${data.branch?.branch_name || 'Branch'}".`);
+      showToast(t('owner.toastSwitchedBranch', { branch: data.branch?.branch_name || t('common.branch') }));
       fetchDashboardData(branchId);
     } catch (err) {
-      showToast(err.message, 'error');
+      showToast(tError(err.message, 'owner.toastSwitchFailed'), 'error');
     }
   };
 
-  // Add a New Branch
+  // Add branch
   const handleAddBranch = async (e) => {
     e.preventDefault();
     try {
-      const response = await fetch('/api/branches', {
+      const res = await fetch('/api/branches', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(branchForm)
       });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || 'Failed to create branch.');
-
-      showToast(`Branch "${branchForm.branch_name}" added successfully.`);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || t('owner.toastCreateBranchFailed'));
+      showToast(t('owner.toastBranchCreated', { branch: branchForm.branch_name }));
       setShowAddBranch(false);
-      setBranchForm({
-        shop_name: shop?.shop_name || '',
-        branch_name: '',
-        address: '',
-        contact: '',
-        tax_id: '',
-        hours: ''
-      });
-
-      // Switch to the newly created branch
+      setBranchForm({ shop_name: shop?.shop_name || '', branch_name: '', address: '', contact: '', tax_id: '', hours: '' });
       if (data.branch?.id) {
         handleSwitchBranch(data.branch.id);
       } else {
         fetchDashboardData();
       }
     } catch (err) {
-      showToast(err.message, 'error');
+      showToast(tError(err.message, 'owner.toastCreateBranchFailed'), 'error');
     }
   };
 
-  // Update Shop & Branch Details
+  // Update shop details
   const handleUpdateShop = async (e) => {
     e.preventDefault();
     try {
-      const response = await fetch('/api/shop', {
+      const res = await fetch('/api/shop', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...shopForm,
-          branch_id: activeBranchId
-        }),
+        body: JSON.stringify({ ...shopForm, branch_id: activeBranchId })
       });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || 'Failed to update branch details.');
-      
-      showToast('Branch settings updated successfully.');
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || t('owner.toastUpdateShopFailed'));
+      showToast(t('owner.toastShopUpdated'));
       fetchDashboardData(activeBranchId);
     } catch (err) {
-      showToast(err.message, 'error');
+      showToast(tError(err.message, 'owner.toastUpdateShopFailed'), 'error');
     }
   };
 
-  // Add a new product
+  // Add product
   const handleAddProduct = async (e) => {
     e.preventDefault();
-    const targetBranch = productForm.branch_id || activeBranchId;
     try {
-      const response = await fetch('/api/products', {
+      const res = await fetch('/api/products', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -282,35 +285,31 @@ const OwnerDashboard = () => {
           cost_price: parseFloat(productForm.cost_price),
           selling_price: parseFloat(productForm.selling_price),
           quantity_in_stock: parseInt(productForm.quantity_in_stock, 10),
-          low_stock_threshold: parseInt(productForm.low_stock_threshold, 10),
-          branch_id: targetBranch
-        }),
+          low_stock_threshold: parseInt(productForm.low_stock_threshold || '5', 10),
+          reorder_quantity: parseInt(productForm.reorder_quantity || '0', 10),
+          unit: productForm.unit || 'units',
+          merchant_id: productForm.merchant_id || null,
+          sku: productForm.sku || '',
+          branch_id: productForm.branch_id || activeBranchId
+        })
       });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || 'Failed to create product.');
-
-      showToast('Product added to inventory successfully.');
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || t('owner.toastAddProductFailed'));
+      showToast(t('owner.toastProductAdded'));
       setShowAddProduct(false);
-      setProductForm({ 
-        name: '', 
-        category: '', 
-        cost_price: '', 
-        selling_price: '', 
-        quantity_in_stock: '', 
-        low_stock_threshold: '5',
-        branch_id: ''
-      });
+      setProductForm(EMPTY_PRODUCT_FORM);
       fetchDashboardData(activeBranchId);
     } catch (err) {
-      showToast(err.message, 'error');
+      showToast(tError(err.message, 'owner.toastAddProductFailed'), 'error');
     }
   };
 
-  // Edit/Restock existing product
+  // Edit product
   const handleEditProduct = async (e) => {
     e.preventDefault();
+    if (!editingProduct) return;
     try {
-      const response = await fetch(`/api/products/${editingProduct.id}`, {
+      const res = await fetch(`/api/products/${editingProduct.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -319,1345 +318,931 @@ const OwnerDashboard = () => {
           cost_price: parseFloat(editingProduct.cost_price),
           selling_price: parseFloat(editingProduct.selling_price),
           quantity_in_stock: parseInt(editingProduct.quantity_in_stock, 10),
-          low_stock_threshold: parseInt(editingProduct.low_stock_threshold, 10)
-        }),
+          low_stock_threshold: parseInt(editingProduct.low_stock_threshold || '5', 10),
+          reorder_quantity: parseInt(editingProduct.reorder_quantity || '0', 10),
+          unit: editingProduct.unit || 'units',
+          merchant_id: editingProduct.merchant_id || '',
+          sku: editingProduct.sku || ''
+        })
       });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || 'Failed to update product.');
-
-      showToast('Inventory product updated.');
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || t('owner.toastUpdateProductFailed'));
+      showToast(t('owner.toastProductUpdated'));
       setEditingProduct(null);
       fetchDashboardData(activeBranchId);
     } catch (err) {
-      showToast(err.message, 'error');
+      showToast(tError(err.message, 'owner.toastUpdateProductFailed'), 'error');
     }
   };
 
-  // Add Worker account with branch assignment
-  const handleAddWorker = async (e) => {
-    e.preventDefault();
-    const targetBranch = workerForm.branch_id || activeBranchId;
+  // Apply bulk markup
+  const handleApplyMarkupToAtCost = async () => {
     try {
-      const response = await fetch('/api/shop/workers', {
+      const res = await fetch('/api/products/apply-markup', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          name: workerForm.name,
-          username: workerForm.username,
-          password: workerForm.password,
-          branch_id: targetBranch
-        }),
+          branch_id: activeBranchId,
+          markup_percent: targetProfitMargin,
+          mode: 'at_cost'
+        })
       });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || 'Failed to register worker.');
-
-      showToast(`Worker account registered for "${workerForm.name}" (@${workerForm.username}).`);
-      setShowAddWorker(false);
-      setWorkerForm({ name: '', username: '', password: '', branch_id: '' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || t('owner.toastApplyMarkupFailed'));
+      showToast(t('owner.toastMarkupApplied', { percent: targetProfitMargin }));
       fetchDashboardData(activeBranchId);
     } catch (err) {
-      showToast(err.message, 'error');
+      showToast(tError(err.message, 'owner.toastApplyMarkupFailed'), 'error');
     }
   };
 
-  // Delete Worker account
-  const handleDeleteWorker = async (id, name) => {
-    if (!window.confirm(`Are you sure you want to permanently delete the worker account for "${name}"? This will immediately revoke their access.`)) {
-      return;
-    }
-
+  // Delete product
+  const handleDeleteProduct = async (product) => {
     try {
-      const response = await fetch(`/api/shop/workers/${id}`, {
-        method: 'DELETE'
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || 'Failed to delete worker.');
-
-      showToast(`Worker account for "${name}" deleted.`);
+      const res = await fetch(`/api/products/${product.id}`, { method: 'DELETE' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || t('owner.toastDeleteProductFailed'));
+      showToast(t('owner.toastProductDeleted', { name: product.name }));
       fetchDashboardData(activeBranchId);
     } catch (err) {
-      showToast(err.message, 'error');
+      showToast(tError(err.message, 'owner.toastDeleteProductFailed'), 'error');
     }
   };
 
-  // Mark notification as read
+  // Mark notification read / all read
   const handleMarkAsRead = async (id) => {
     try {
-      const response = await fetch(`/api/notifications/${id}/read`, {
-        method: 'PATCH'
-      });
-      if (response.ok) {
+      const res = await fetch(`/api/notifications/${id}/read`, { method: 'PATCH' });
+      if (res.ok) fetchDashboardData(activeBranchId);
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const handleMarkAllRead = async () => {
+    try {
+      const res = await fetch('/api/notifications/read-all', { method: 'PATCH' });
+      if (res.ok) {
+        showToast(t('owner.toastAllRead'));
         fetchDashboardData(activeBranchId);
       }
+    } catch {
+      showToast(t('owner.toastMarkReadFailed'), 'error');
+    }
+  };
+
+  // Quick toggle voice enabled (persisted to DB)
+  const handleToggleVoiceEnabled = async () => {
+    try {
+      await updatePreferences({ voice_enabled: !voiceEnabled });
+      showToast(!voiceEnabled ? t('owner.toastVoiceEnabled') : t('owner.toastVoiceMuted'));
     } catch (err) {
-      console.error('Failed to mark read:', err);
+      showToast(tError(err.message), 'error');
     }
   };
 
-  // Voice Announcement Handlers
-  const handleAnnounceStock = () => {
-    if (voiceScope === 'all') {
-      speakAllAlerts(allBranchAlerts, shop?.branch_name, true);
-    } else {
-      const currentBranchLowStock = products.filter(p => p.quantity_in_stock < p.low_stock_threshold);
-      speakAllAlerts(currentBranchLowStock, shop?.branch_name || 'Current Branch', false);
-    }
-  };
-
-  // Filtered notifications
-  const displayedNotifications = notifScope === 'all'
-    ? notifications
-    : notifications.filter(n => n.branch_id === activeBranchId);
-
-  // Current active branch object
+  // Computed helpers
   const activeBranch = branches.find(b => b.id === activeBranchId) || shop;
-  const currentBranchLowStockCount = products.filter(p => p.quantity_in_stock < p.low_stock_threshold).length;
-  const totalLowStockAcrossAll = allBranchAlerts.length;
+  const unreadCount = notifications.filter(n => !n.is_read).length;
+  const currentLowStock = products.filter(p => p.quantity_in_stock <= p.low_stock_threshold);
+  const productKeys = Array.from(new Set(summary.chartData.flatMap(d => Object.keys(d).filter(k => k !== 'month'))));
 
-  // Extract keys dynamically from Recharts data array
-  const productKeys = Array.from(
-    new Set(
-      summary.chartData.flatMap(d => Object.keys(d).filter(k => k !== 'month'))
-    )
-  );
+  const handleNavigate = (tabId) => {
+    setActiveTab(tabId);
+    setMobileNavOpen(false);
+  };
 
   return (
-    <div className="min-h-screen bg-[#030712] text-slate-100 flex flex-col font-outfit">
-      
-      {/* Toast Alert Banner */}
+    <div className="min-h-screen bg-[#030712] text-slate-100 flex font-outfit">
+      {/* Toast Notification */}
       {toast.text && (
-        <div className={`fixed bottom-5 right-5 z-50 flex items-center gap-3 px-4 py-3 rounded-xl border shadow-2xl transition-all ${
-          toast.type === 'error' 
-            ? 'bg-red-500/10 border-red-500/25 text-red-400' 
-            : 'bg-emerald-500/10 border-emerald-500/25 text-emerald-400'
+        <div className={`fixed bottom-5 right-5 z-[80] flex items-center gap-2.5 px-4 py-3 rounded-xl border shadow-2xl text-xs font-medium max-w-sm ${
+          toast.type === 'error'
+            ? 'bg-red-950/95 border-red-500/40 text-red-200'
+            : toast.type === 'info'
+              ? 'bg-indigo-950/95 border-indigo-500/40 text-indigo-200'
+              : 'bg-emerald-950/95 border-emerald-500/40 text-emerald-200'
         }`}>
+          {toast.type === 'error'
+            ? <AlertCircle className="w-4 h-4 shrink-0 text-red-400" />
+            : <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />}
           <span>{toast.text}</span>
         </div>
       )}
 
-      {/* HEADER */}
-      <header className="glass-panel sticky top-0 z-30 px-6 py-3.5 shadow-lg">
-        <div className="max-w-7xl mx-auto flex items-center justify-between gap-4">
-          
-          {/* Brand & Branch Selector */}
-          <div className="flex items-center gap-4">
-            <div className="p-2.5 bg-indigo-500/10 border border-indigo-500/20 rounded-xl flex items-center justify-center shrink-0">
+      {/* Mobile Sidebar Backdrop */}
+      {mobileNavOpen && (
+        <div
+          className="fixed inset-0 bg-black/60 z-40 lg:hidden"
+          onClick={() => setMobileNavOpen(false)}
+        />
+      )}
+
+      {/* SIDEBAR NAVIGATION */}
+      <aside className={`fixed lg:sticky top-0 left-0 z-50 h-screen w-64 glass-panel border-r border-slate-800/80 flex flex-col transition-transform duration-200 ${
+        mobileNavOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
+      }`}>
+        <div className="px-5 py-4 border-b border-slate-800/80 flex items-center justify-between">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="p-2 bg-indigo-500/15 border border-indigo-500/30 rounded-xl shrink-0">
               <Store className="w-5 h-5 text-indigo-400" />
             </div>
-            
-            {/* Branch Selector Dropdown */}
-            <div className="relative">
-              <button
-                onClick={() => setBranchDropdownOpen(!branchDropdownOpen)}
-                className="flex items-center gap-2.5 px-3 py-1.5 bg-slate-900/90 hover:bg-slate-800 border border-slate-700/80 rounded-xl transition-all text-left cursor-pointer group"
-              >
-                <div>
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-sm font-bold text-white tracking-tight">
-                      {shop?.shop_name || 'Retail Store'}
-                    </span>
-                    <span className="text-[10px] uppercase font-semibold px-1.5 py-0.2 bg-indigo-500/20 text-indigo-300 rounded border border-indigo-500/30">
-                      {activeBranch?.branch_name || 'Main Branch'}
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-slate-400 flex items-center gap-1 mt-0.5">
-                    <MapPin className="w-3 h-3 text-slate-500 inline" />
-                    <span className="truncate max-w-[200px]">{activeBranch?.address || 'Branch Location'}</span>
-                  </p>
-                </div>
-                <ChevronDown className="w-4 h-4 text-slate-400 group-hover:text-white transition-transform duration-200" />
-              </button>
-
-              {/* Branch Dropdown Menu */}
-              {branchDropdownOpen && (
-                <div className="absolute left-0 mt-2 w-80 glass-panel rounded-2xl shadow-2xl p-3 border border-slate-700/80 z-50 animate-in fade-in zoom-in-95 duration-150">
-                  <div className="flex items-center justify-between px-2 py-1.5 mb-2 border-b border-slate-800">
-                    <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
-                      <Building2 className="w-3.5 h-3.5 text-indigo-400" />
-                      Switch Branch ({branches.length})
-                    </span>
-                    <button
-                      onClick={() => {
-                        setShowAddBranch(true);
-                        setBranchDropdownOpen(false);
-                      }}
-                      className="text-xs text-indigo-400 hover:text-indigo-300 flex items-center gap-1 font-semibold cursor-pointer"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      Add Branch
-                    </button>
-                  </div>
-
-                  <div className="max-h-60 overflow-y-auto space-y-1.5">
-                    {branches.map(b => {
-                      const isActive = b.id === activeBranchId;
-                      return (
-                        <div
-                          key={b.id}
-                          onClick={() => handleSwitchBranch(b.id)}
-                          className={`p-2.5 rounded-xl cursor-pointer transition-all border ${
-                            isActive
-                              ? 'bg-indigo-600/15 border-indigo-500/40 text-white'
-                              : 'bg-slate-900/60 hover:bg-slate-800/80 border-slate-800/80 text-slate-300'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between">
-                            <span className="font-semibold text-xs text-white">{b.branch_name}</span>
-                            {isActive ? (
-                              <span className="text-[10px] px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-400 font-bold border border-indigo-500/30">
-                                Active
-                              </span>
-                            ) : b.low_stock_count > 0 ? (
-                              <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-red-500/20 text-red-400 font-bold border border-red-500/30">
-                                {b.low_stock_count} low stock
-                              </span>
-                            ) : (
-                              <span className="text-[10px] text-slate-500">
-                                {b.product_count} items
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-[11px] text-slate-400 mt-1 truncate">{b.address}</p>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
+            <div className="min-w-0">
+              <h1 className="text-sm font-bold text-white truncate">{shop?.shop_name || t('app.name')}</h1>
+              <p className="text-[10px] text-indigo-300 truncate">{activeBranch?.branch_name || t('app.defaultBranch')}</p>
             </div>
           </div>
+          <button
+            onClick={() => setMobileNavOpen(false)}
+            className="lg:hidden text-slate-400 hover:text-white cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
 
-          {/* Right Header Navigation & Actions */}
-          <div className="flex items-center gap-3">
-            
-            {/* Quick Voice Stock Alert Button */}
-            <button
-              onClick={handleAnnounceStock}
-              className={`hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-semibold transition-all shadow-md cursor-pointer ${
-                isSpeaking
-                  ? 'bg-purple-600 text-white border-purple-400 shadow-purple-600/30 animate-pulse'
-                  : 'bg-indigo-600/15 hover:bg-indigo-600/25 border-indigo-500/30 text-indigo-300 hover:text-white'
-              }`}
-              title="Speak low stock alert message aloud"
-            >
-              <Volume2 className="w-4 h-4 text-purple-400" />
-              <span>{isSpeaking ? 'Announcing...' : 'Voice Stock Alert'}</span>
-            </button>
-
-            {/* Notifications Bell */}
-            <div className="relative">
+        <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1">
+          {NAV_ITEMS.map(item => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            const badge = item.id === 'notifications' && unreadCount > 0 ? unreadCount : null;
+            return (
               <button
-                onClick={() => setBellOpen(!bellOpen)}
-                className={`p-2 bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-xl text-slate-300 relative transition-all ${
-                  unreadCount > 0 ? 'animate-bell-shake text-amber-400 border-amber-500/30' : ''
+                key={item.id}
+                onClick={() => handleNavigate(item.id)}
+                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
+                  active
+                    ? 'bg-indigo-600 text-white shadow-md shadow-indigo-600/20'
+                    : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
                 }`}
-                title="Stock Alert Notifications"
               >
-                <Bell className="w-5 h-5" />
-                {unreadCount > 0 && (
-                  <span className="absolute -top-1 -right-1 w-5 h-5 bg-amber-500 text-slate-950 font-bold text-[10px] flex items-center justify-center rounded-full shadow-lg">
-                    {unreadCount}
+                <span className="flex items-center gap-3">
+                  <Icon className="w-4 h-4 shrink-0" />
+                  <span className="truncate">{item.label}</span>
+                </span>
+                {badge !== null && (
+                  <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
+                    active ? 'bg-white text-indigo-700' : 'bg-amber-500 text-slate-950'
+                  }`}>
+                    {formatNumber(badge)}
                   </span>
                 )}
               </button>
+            );
+          })}
+        </nav>
 
-              {/* Notification Popover with Voice Support */}
-              {bellOpen && (
-                <div className="absolute right-0 mt-3 w-88 glass-panel rounded-2xl shadow-2xl p-4 border border-slate-800 z-50 animate-in fade-in zoom-in-95 duration-150">
-                  <div className="flex items-center justify-between mb-3 border-b border-slate-800/80 pb-2.5">
-                    <div>
-                      <span className="font-semibold text-sm text-white flex items-center gap-1.5">
-                        <AlertTriangle className="w-4 h-4 text-amber-400" />
-                        Stock Warnings
-                      </span>
-                      <p className="text-[10px] text-slate-400 mt-0.5">Live inventory depletion alerts</p>
-                    </div>
-                    <button 
-                      onClick={() => setBellOpen(false)}
-                      className="text-slate-400 hover:text-white p-1"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
+        {/* Sidebar Footer */}
+        <div className="p-4 border-t border-slate-800/80 space-y-3">
+          <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-3 text-[11px]">
+            <div className="font-semibold text-white truncate">{user?.name}</div>
+            <div className="text-slate-400 truncate font-mono text-[10px]">{user?.email}</div>
+            <div className="flex items-center justify-between mt-2 pt-2 border-t border-slate-800 text-[10px] text-slate-400">
+              <span className="flex items-center gap-1"><Clock className="w-3 h-3 text-indigo-400" /> {t('app.timezoneShort')}</span>
+              <span className="flex items-center gap-1 text-purple-300"><Globe className="w-3 h-3" /> {langMeta.short}</span>
+            </div>
+          </div>
 
-                  {/* Voice Controls inside Popover */}
-                  <div className="flex items-center justify-between gap-2 p-2 bg-purple-950/20 border border-purple-900/30 rounded-xl mb-3">
-                    <button
-                      onClick={() => speakAllAlerts(displayedNotifications, shop?.branch_name, notifScope === 'all')}
-                      className="flex-1 flex items-center justify-center gap-1.5 py-1.5 px-3 bg-purple-600 hover:bg-purple-500 text-white font-semibold text-xs rounded-lg transition-all shadow-md shadow-purple-600/20 cursor-pointer"
-                    >
-                      <Volume2 className="w-3.5 h-3.5" />
-                      <span>Announce All Warnings</span>
-                    </button>
+          <button
+            onClick={logout}
+            className="w-full py-2 px-3 rounded-xl bg-red-950/20 hover:bg-red-950/40 border border-red-900/30 text-red-400 text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <LogOut className="w-4 h-4" />
+            <span>{t('nav.signOut')}</span>
+          </button>
+        </div>
+      </aside>
 
-                    <div className="flex items-center rounded-lg bg-slate-900 p-0.5 border border-slate-800 text-[10px]">
+      {/* MAIN CONTENT AREA */}
+      <div className="flex-1 flex flex-col min-w-0">
+        {/* TOP HEADER */}
+        <header className="glass-panel sticky top-0 z-30 px-4 sm:px-6 py-3 border-b border-slate-800/80">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <button
+                onClick={() => setMobileNavOpen(true)}
+                className="lg:hidden p-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-300 cursor-pointer"
+              >
+                <Menu className="w-5 h-5" />
+              </button>
+
+              {/* Branch Switcher */}
+              <div className="relative">
+                <button
+                  onClick={() => setBranchDropdownOpen(p => !p)}
+                  className="flex items-center gap-2 px-3 py-1.5 bg-slate-900 hover:bg-slate-800 border border-slate-700/80 rounded-xl text-xs cursor-pointer"
+                >
+                  <Building2 className="w-4 h-4 text-indigo-400 shrink-0" />
+                  <span className="font-bold text-white truncate max-w-[140px] sm:max-w-[220px]">
+                    {activeBranch?.branch_name || t('app.defaultBranch')}
+                  </span>
+                  <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                </button>
+
+                {branchDropdownOpen && (
+                  <div className="absolute left-0 mt-2 w-72 glass-panel rounded-2xl p-3 border border-slate-700 shadow-2xl z-50">
+                    <div className="flex items-center justify-between px-2 pb-2 mb-2 border-b border-slate-800">
+                      <span className="text-[11px] font-bold text-slate-400 uppercase">{t('common.branches')} ({formatNumber(branches.length)})</span>
                       <button
-                        onClick={() => setNotifScope('all')}
-                        className={`px-2 py-1 rounded font-medium transition-all ${notifScope === 'all' ? 'bg-indigo-600 text-white' : 'text-slate-400'}`}
+                        onClick={() => { setShowAddBranch(true); setBranchDropdownOpen(false); }}
+                        className="text-xs text-indigo-400 hover:text-indigo-300 font-semibold flex items-center gap-1 cursor-pointer"
                       >
-                        All
-                      </button>
-                      <button
-                        onClick={() => setNotifScope('current')}
-                        className={`px-2 py-1 rounded font-medium transition-all ${notifScope === 'current' ? 'bg-indigo-600 text-white' : 'text-slate-400'}`}
-                      >
-                        Branch
+                        <Plus className="w-3.5 h-3.5" /> {t('common.add')}
                       </button>
                     </div>
-                  </div>
-
-                  {/* Notifications List */}
-                  <div className="max-h-72 overflow-y-auto space-y-2.5 pr-1">
-                    {displayedNotifications.length === 0 ? (
-                      <p className="text-xs text-slate-500 text-center py-6">No stock warnings.</p>
-                    ) : (
-                      displayedNotifications.map(n => (
-                        <div 
-                          key={n.id} 
-                          className={`flex items-start gap-2.5 p-2.5 rounded-xl text-xs transition-colors border ${
-                            n.is_read 
-                              ? 'bg-slate-900/30 text-slate-400 border-slate-800/40' 
-                              : 'bg-amber-500/10 text-amber-200 border-amber-500/20 shadow-sm'
+                    <div className="max-h-56 overflow-y-auto space-y-1">
+                      {branches.map(b => (
+                        <button
+                          key={b.id}
+                          onClick={() => handleSwitchBranch(b.id)}
+                          className={`w-full text-left p-2.5 rounded-xl border text-xs cursor-pointer ${
+                            b.id === activeBranchId
+                              ? 'bg-indigo-600/20 border-indigo-500/40 text-white'
+                              : 'bg-slate-900/60 border-slate-800 text-slate-300 hover:bg-slate-800'
                           }`}
                         >
-                          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-500" />
-                          <div className="flex-grow">
-                            <div className="flex items-center justify-between gap-1 mb-0.5">
-                              <span className="font-semibold text-[11px] text-white">{n.product_name}</span>
-                              <span className="text-[9px] px-1.5 py-0.2 rounded bg-indigo-950/60 text-indigo-300 border border-indigo-800/40">
-                                {n.branch_name || 'Branch'}
+                          <div className="flex items-center justify-between">
+                            <span className="font-semibold">{b.branch_name}</span>
+                            {b.low_stock_count > 0 && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-bold">
+                                {formatNumber(b.low_stock_count)} {t('common.low')}
                               </span>
-                            </div>
-                            <p className="text-[11px] text-slate-300 leading-relaxed">{n.message}</p>
-                            <span className="text-[10px] text-slate-500 mt-1 block">
-                              {new Date(n.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                            </span>
-                          </div>
-
-                          <div className="flex flex-col gap-1 shrink-0">
-                            {/* Individual Voice Speaker Button */}
-                            <button
-                              onClick={() => speakNotification(n, n.branch_name)}
-                              className="p-1.5 bg-purple-500/15 hover:bg-purple-500/30 text-purple-300 hover:text-white rounded-lg transition-all cursor-pointer"
-                              title="Listen to this stock warning"
-                            >
-                              <Volume2 className="w-3.5 h-3.5" />
-                            </button>
-
-                            {!n.is_read && (
-                              <button
-                                onClick={() => handleMarkAsRead(n.id)}
-                                className="p-1.5 bg-amber-500/15 hover:bg-amber-500/30 text-amber-400 rounded-lg cursor-pointer transition-all"
-                                title="Mark Read"
-                              >
-                                <Check className="w-3.5 h-3.5" />
-                              </button>
                             )}
+                          </div>
+                          {b.address && <p className="text-[10px] text-slate-400 truncate mt-0.5">{b.address}</p>}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <span className="hidden md:inline-flex items-center gap-1 text-[11px] text-slate-400 bg-slate-900/80 border border-slate-800 px-2.5 py-1 rounded-lg">
+                <Clock className="w-3 h-3 text-indigo-400" />
+                {formatDate(getTodayISTInput())} • {t('app.timezoneShort')}
+              </span>
+            </div>
+
+            {/* Right Controls */}
+            <div className="flex items-center gap-2">
+              {isSpeaking ? (
+                <button
+                  onClick={stopSpeaking}
+                  className="px-3 py-1.5 rounded-xl bg-red-600/20 border border-red-500/40 text-red-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Square className="w-3.5 h-3.5 fill-current" />
+                  <span className="hidden sm:inline">{t('common.stop')}</span>
+                </button>
+              ) : (
+                <button
+                  onClick={() => speakAllAlerts(allBranchAlerts, activeBranch?.branch_name, true)}
+                  className="px-3 py-1.5 rounded-xl bg-purple-600/15 hover:bg-purple-600/25 border border-purple-500/30 text-purple-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                  title={t('owner.voiceAlertTitle')}
+                >
+                  <Volume2 className="w-4 h-4" />
+                  <span className="hidden sm:inline">{t('owner.voiceAlertBtn', { lang: langMeta.short })}</span>
+                </button>
+              )}
+
+              <button
+                onClick={handleToggleVoiceEnabled}
+                className={`p-2 rounded-xl border cursor-pointer ${
+                  voiceEnabled
+                    ? 'bg-slate-900 border-slate-800 text-emerald-400'
+                    : 'bg-red-950/30 border-red-900/40 text-red-400'
+                }`}
+                title={voiceEnabled ? t('owner.disableVoiceTitle') : t('owner.enableVoiceTitle')}
+              >
+                {voiceEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+              </button>
+
+              <button
+                onClick={() => handleNavigate('notifications')}
+                className={`p-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 relative cursor-pointer ${
+                  unreadCount > 0 ? 'text-amber-400 border-amber-500/30' : 'text-slate-300'
+                }`}
+                title={t('owner.openNotificationsTitle')}
+              >
+                <Bell className="w-4 h-4" />
+                {unreadCount > 0 && (
+                  <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-amber-500 text-slate-950 text-[9px] font-bold flex items-center justify-center">
+                    {unreadCount > 9 ? '9+' : unreadCount}
+                  </span>
+                )}
+              </button>
+            </div>
+          </div>
+        </header>
+
+        {/* TAB BODY */}
+        <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto space-y-6">
+          {/* 1. OVERVIEW */}
+          {activeTab === 'overview' && (
+            <>
+              {/* KPI Grid */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="glass-card p-5 rounded-2xl flex items-center gap-4">
+                  <div className="p-3 bg-emerald-500/10 border border-emerald-500/20 rounded-xl">
+                    <IndianRupee className="w-6 h-6 text-emerald-400" />
+                  </div>
+                  <div>
+                    <span className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">{t('owner.todaySalesTitle')}</span>
+                    <h3 className="text-xl font-bold text-white font-mono mt-0.5">{formatCurrency(summary.today?.revenue || 0)}</h3>
+                    <p className="text-[11px] text-emerald-400">{t('owner.dailyProfit', { amount: formatCurrency(summary.today?.profit || 0) })}</p>
+                    {(summary.today?.estimated_profit || 0) > 0 && (
+                      <p className="text-[10px] text-amber-300 font-mono">
+                        {t('owner.estMarkup', { percent: targetProfitMargin, amount: formatCurrency(summary.today.estimated_profit) })}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                <div className="glass-card p-5 rounded-2xl flex items-center gap-4">
+                  <div className="p-3 bg-purple-500/10 border border-purple-500/20 rounded-xl">
+                    <ShoppingBag className="w-6 h-6 text-purple-400" />
+                  </div>
+                  <div>
+                    <span className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">
+                      {t('owner.expectedProfitStock')}
+                    </span>
+                    <h3 className="text-xl font-bold text-emerald-400 font-mono mt-0.5">
+                      {formatCurrency(summary.inventoryExpected?.expected_profit || 0)}
+                    </h3>
+                    <p className="text-[11px] text-slate-300">
+                      {t('owner.costLabel')} <strong className="font-mono">{formatCurrency(summary.inventoryExpected?.purchase_cost || 0)}</strong>
+                    </p>
+                    <p className="text-[10px] text-indigo-300 font-mono">
+                      {t('owner.sellValueMarkup', {
+                        percent: summary.inventoryExpected?.markup_percent ?? targetProfitMargin,
+                        amount: formatCurrency(summary.inventoryExpected?.expected_selling_value || 0)
+                      })}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="glass-card p-5 rounded-2xl flex items-center gap-4 cursor-pointer" onClick={() => handleNavigate('notifications')}>
+                  <div className={`p-3 rounded-xl border ${
+                    allBranchAlerts.length > 0
+                      ? 'bg-amber-500/10 border-amber-500/25 text-amber-400'
+                      : 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400'
+                  }`}>
+                    <AlertTriangle className="w-6 h-6" />
+                  </div>
+                  <div>
+                    <span className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">{t('owner.lowStockAlerts')}</span>
+                    <h3 className="text-xl font-bold text-white mt-0.5">{t('owner.itemsCount', { count: formatNumber(allBranchAlerts.length) })}</h3>
+                    <p className="text-[11px] text-amber-400">{t('owner.branchesTapReview', { count: formatNumber(branches.length) })}</p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Quick Actions */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                {[
+                  { label: t('owner.quickUploadBill'), icon: FileUp, tab: 'bills', cls: 'text-emerald-400' },
+                  { label: t('owner.quickRecordSale'), icon: ShoppingCart, tab: 'sales', cls: 'text-indigo-400' },
+                  { label: t('owner.quickAddMerchant'), icon: Truck, tab: 'merchants', cls: 'text-purple-400' },
+                  { label: t('owner.quickViewReports'), icon: FileBarChart2, tab: 'reports', cls: 'text-amber-400' }
+                ].map(q => {
+                  const Icon = q.icon;
+                  return (
+                    <button
+                      key={q.tab}
+                      onClick={() => handleNavigate(q.tab)}
+                      className="glass-card p-4 rounded-xl flex items-center gap-3 text-left cursor-pointer"
+                    >
+                      <Icon className={`w-5 h-5 ${q.cls}`} />
+                      <span className="text-xs font-bold text-white">{q.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Chart + Worker Today Snapshot */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                <div className="lg:col-span-8 glass-panel p-6 rounded-2xl">
+                  <h2 className="text-base font-bold text-white mb-1">{t('owner.monthlyUnitsTrend')}</h2>
+                  <p className="text-xs text-slate-400 mb-4">{t('owner.istCalendar', { branch: activeBranch?.branch_name || t('app.activeBranch') })}</p>
+                  {summary.chartData.length === 0 ? (
+                    <div className="h-64 flex items-center justify-center text-xs text-slate-500">
+                      {t('owner.noSalesChartData')}
+                    </div>
+                  ) : (
+                    <ResponsiveContainer width="100%" height={280}>
+                      <BarChart data={summary.chartData}>
+                        <CartesianGrid strokeDasharray="3 3" stroke="#1f2937" />
+                        <XAxis dataKey="month" stroke="#94a3b8" fontSize={11} />
+                        <YAxis stroke="#94a3b8" fontSize={11} />
+                        <Tooltip contentStyle={{ backgroundColor: '#0f172a', borderColor: '#334155', color: '#fff' }} />
+                        <Legend wrapperStyle={{ fontSize: 11 }} />
+                        {productKeys.map((k, idx) => (
+                          <Bar key={k} dataKey={k} fill={CHART_COLORS[idx % CHART_COLORS.length]} radius={[4, 4, 0, 0]} />
+                        ))}
+                      </BarChart>
+                    </ResponsiveContainer>
+                  )}
+                </div>
+
+                <div className="lg:col-span-4 glass-panel p-6 rounded-2xl flex flex-col">
+                  <div className="flex items-center justify-between mb-4">
+                    <h2 className="text-base font-bold text-white">{t('owner.todaysWorkers')}</h2>
+                    <button onClick={() => handleNavigate('sales')} className="text-xs text-indigo-400 hover:text-indigo-300 cursor-pointer">
+                      {t('common.viewAll')}
+                    </button>
+                  </div>
+                  <div className="space-y-2.5 flex-1">
+                    {(todaySalesSnapshot.worker_totals || []).length === 0 ? (
+                      <p className="text-xs text-slate-500 py-8 text-center">{t('owner.noSalesToday')}</p>
+                    ) : (
+                      todaySalesSnapshot.worker_totals.map(w => (
+                        <div key={String(w.worker_id ?? 'del')} className="p-3 rounded-xl bg-slate-900/60 border border-slate-800 flex items-center justify-between">
+                          <div>
+                            <div className="text-xs font-bold text-white">{w.worker_name}</div>
+                            <div className="text-[10px] text-slate-400">
+                              {t('owner.salesAndUnits', { txns: formatNumber(w.total_transactions), units: formatNumber(w.total_units) })}
+                            </div>
+                          </div>
+                          <div className="text-right">
+                            <span className="text-xs font-mono font-bold text-emerald-400 block">{formatCurrency(w.total_sales)}</span>
+                            <span className="text-[10px] font-mono text-indigo-300">{t('owner.profitAmount', { amount: formatCurrency(w.total_profit || 0) })}</span>
                           </div>
                         </div>
                       ))
                     )}
                   </div>
                 </div>
-              )}
-            </div>
-
-            {/* Owner Profile Badge */}
-            <div className="hidden md:flex items-center gap-2 px-3 py-1.5 bg-slate-900 border border-slate-800 rounded-xl text-sm text-slate-300">
-              <span className="font-medium text-white">{user?.Maheswari}</span>
-              <span className="text-xs text-slate-400 font-mono">({user?.email})</span>
-              <span className="text-xs px-1.5 py-0.5 bg-emerald-500/20 text-emerald-400 rounded ml-1 font-semibold">Owner</span>
-            </div>
-
-            {/* Logout */}
-            <button
-              onClick={logout}
-              className="p-2 sm:px-3 sm:py-1.5 bg-red-950/20 hover:bg-red-950/40 border border-red-900/30 hover:border-red-900/60 text-red-400 rounded-xl text-sm font-medium flex items-center gap-2 transition-all cursor-pointer"
-            >
-              <LogOut className="w-4 h-4" />
-              <span className="hidden sm:inline">Logout</span>
-            </button>
-          </div>
-        </div>
-      </header>
-
-
-      {/* MAIN BODY */}
-      <main className="max-w-7xl mx-auto w-full px-6 py-8 flex-grow space-y-8">
-        
-        {/* VOICE STOCK ALERT COMMAND CENTER */}
-        <section className="glass-panel p-5 rounded-2xl border border-purple-500/20 bg-gradient-to-r from-purple-950/20 via-slate-900/40 to-indigo-950/20 shadow-xl">
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            
-            {/* Left: Voice Status & Soundwave Animation */}
-            <div className="flex items-center gap-4">
-              <div className="p-3 bg-purple-500/10 border border-purple-500/30 rounded-2xl relative flex items-center justify-center">
-                <Volume2 className="w-6 h-6 text-purple-400" />
-                {isSpeaking && (
-                  <span className="absolute -top-1 -right-1 w-3 h-3 bg-purple-500 rounded-full animate-ping"></span>
-                )}
               </div>
 
-              <div>
-                <div className="flex items-center gap-2.5">
-                  <h2 className="text-base font-bold text-white tracking-tight flex items-center gap-2">
-                    <span>Voice Stock Alert Center</span>
-                    <Sparkles className="w-4 h-4 text-purple-400 inline" />
-                  </h2>
-                  
-                  {/* Animated Equalizer Waveform while speaking */}
-                  {isSpeaking && (
-                    <div className="flex items-end gap-1 h-5 px-2 py-0.5 bg-purple-950/40 border border-purple-500/30 rounded-lg">
-                      <span className="sound-wave-bar"></span>
-                      <span className="sound-wave-bar"></span>
-                      <span className="sound-wave-bar"></span>
-                      <span className="sound-wave-bar"></span>
-                      <span className="sound-wave-bar"></span>
-                      <span className="text-[10px] text-purple-300 font-semibold ml-1">Speaking...</span>
-                    </div>
-                  )}
-                </div>
-
-                <p className="text-xs text-slate-400 mt-0.5">
-                  Audible speech announcements for low stock alerts with branch locations & stock counts.
-                </p>
-              </div>
-            </div>
-
-            {/* Right: Interactive Voice Controls */}
-            <div className="flex flex-wrap items-center gap-2.5">
-              
-              {/* Scope Selector: Current Branch vs All Branches */}
-              <div className="flex items-center rounded-xl bg-slate-900/90 border border-slate-800 p-1 text-xs">
-                <button
-                  onClick={() => setVoiceScope('current')}
-                  className={`px-3 py-1.5 rounded-lg font-semibold transition-all cursor-pointer ${
-                    voiceScope === 'current' 
-                      ? 'bg-indigo-600 text-white shadow-sm' 
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  Current Branch ({currentBranchLowStockCount})
-                </button>
-                <button
-                  onClick={() => setVoiceScope('all')}
-                  className={`px-3 py-1.5 rounded-lg font-semibold transition-all cursor-pointer ${
-                    voiceScope === 'all' 
-                      ? 'bg-purple-600 text-white shadow-sm' 
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  All Branches ({totalLowStockAcrossAll})
-                </button>
-              </div>
-
-              {/* Primary Voice Announce Button */}
-              <button
-                onClick={handleAnnounceStock}
-                className="flex items-center gap-2 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white text-xs font-bold py-2 px-4 rounded-xl shadow-lg shadow-purple-600/20 transition-all cursor-pointer"
-              >
-                <Volume2 className="w-4 h-4" />
-                <span>Announce Stock Alerts</span>
-              </button>
-
-              {/* Stop Speaking Button (when active) */}
-              {isSpeaking && (
-                <button
-                  onClick={stopSpeaking}
-                  className="flex items-center gap-1.5 bg-red-600/20 hover:bg-red-600/30 text-red-400 border border-red-500/30 text-xs font-semibold py-2 px-3 rounded-xl transition-all cursor-pointer"
-                  title="Stop voice announcement"
-                >
-                  <Square className="w-3.5 h-3.5 fill-current" />
-                  <span>Stop</span>
-                </button>
-              )}
-
-              {/* Auto Announce Toggle */}
-              <button
-                onClick={toggleAutoAnnounce}
-                className={`flex items-center gap-1.5 py-2 px-3 rounded-xl border text-xs font-semibold transition-all cursor-pointer ${
-                  autoAnnounce 
-                    ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300' 
-                    : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
-                }`}
-                title="Automatically read alerts aloud when low stock is detected"
-              >
-                <Radio className={`w-3.5 h-3.5 ${autoAnnounce ? 'text-emerald-400 animate-pulse' : ''}`} />
-                <span>Auto: {autoAnnounce ? 'ON' : 'OFF'}</span>
-              </button>
-
-              {/* Mute Toggle */}
-              <button
-                onClick={toggleMute}
-                className={`p-2 rounded-xl border transition-all cursor-pointer ${
-                  isMuted 
-                    ? 'bg-red-950/30 border-red-900/40 text-red-400' 
-                    : 'bg-slate-900 border-slate-800 text-slate-300 hover:text-white'
-                }`}
-                title={isMuted ? 'Unmute voice alerts' : 'Mute voice alerts'}
-              >
-                {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-              </button>
-
-              {/* Test Audio Chime & Speech */}
-              <button
-                onClick={() => testVoice(shop?.branch_name)}
-                className="py-2 px-3 rounded-xl border border-slate-800 bg-slate-900/70 hover:bg-slate-800 text-slate-400 hover:text-white text-xs font-medium transition-all cursor-pointer"
-                title="Play chime and test speech synthesis"
-              >
-                Test Voice
-              </button>
-            </div>
-
-          </div>
-        </section>
-
-
-        {/* METRICS CARDS SECTION */}
-        <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-          
-          <div className="glass-card p-6 rounded-2xl flex items-center gap-5">
-            <div className="p-3 bg-emerald-500/10 border border-emerald-500/20 rounded-xl">
-              <IndianRupee className="w-6 h-6 text-emerald-400" />
-            </div>
-            <div>
-              <span className="text-slate-400 text-xs uppercase tracking-wider font-semibold">Today's Profit</span>
-              <h3 className="text-2xl font-bold text-white mt-0.5">₹{summary.today.profit.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</h3>
-              <p className="text-slate-500 text-[11px] mt-0.5">{activeBranch?.branch_name || 'Active Branch'}</p>
-            </div>
-          </div>
-
-          <div className="glass-card p-6 rounded-2xl flex items-center gap-5">
-            <div className="p-3 bg-indigo-500/10 border border-indigo-500/20 rounded-xl">
-              <TrendingUp className="w-6 h-6 text-indigo-400" />
-            </div>
-            <div>
-              <span className="text-slate-400 text-xs uppercase tracking-wider font-semibold">This Month's Profit</span>
-              <h3 className="text-2xl font-bold text-white mt-0.5">₹{summary.thisMonth.profit.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</h3>
-              <p className="text-slate-500 text-[11px] mt-0.5">Current billing cycle</p>
-            </div>
-          </div>
-
-          <div className="glass-card p-6 rounded-2xl flex items-center gap-5">
-            <div className="p-3 bg-purple-500/10 border border-purple-500/20 rounded-xl">
-              <ShoppingBag className="w-6 h-6 text-purple-400" />
-            </div>
-            <div>
-              <span className="text-slate-400 text-xs uppercase tracking-wider font-semibold">Units Sold (Month)</span>
-              <h3 className="text-2xl font-bold text-white mt-0.5">{summary.thisMonth.units_sold} units</h3>
-              <p className="text-slate-500 text-[11px] mt-0.5">Branch inventory decrement</p>
-            </div>
-          </div>
-
-          {/* Cross-Branch & Low Stock Overview Card */}
-          <div className="glass-card p-6 rounded-2xl flex items-center gap-5">
-            <div className={`p-3 rounded-xl border ${
-              totalLowStockAcrossAll > 0 
-                ? 'bg-amber-500/10 border-amber-500/20 text-amber-400' 
-                : 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400'
-            }`}>
-              <Building2 className="w-6 h-6" />
-            </div>
-            <div>
-              <span className="text-slate-400 text-xs uppercase tracking-wider font-semibold">Owner Branches</span>
-              <h3 className="text-2xl font-bold text-white mt-0.5">{branches.length} Branches</h3>
-              <p className={`text-[11px] mt-0.5 font-semibold ${totalLowStockAcrossAll > 0 ? 'text-amber-400' : 'text-emerald-400'}`}>
-                {totalLowStockAcrossAll > 0 ? `⚠️ ${totalLowStockAcrossAll} low stock items across branches` : '✅ All branches well stocked'}
-              </p>
-            </div>
-          </div>
-        </section>
-
-
-        {/* STORE BRANCHES MANAGEMENT SECTION */}
-        <section className="glass-panel p-6 rounded-2xl shadow-xl">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
-            <div>
-              <h2 className="text-lg font-semibold text-white font-outfit flex items-center gap-2">
-                <Building2 className="w-5 h-5 text-indigo-400" />
-                <span>Store Branches Management</span>
-              </h2>
-              <p className="text-xs text-slate-400 mt-0.5">
-                Manage different retail locations, monitor branch inventory status, and trigger voice stock announcements
-              </p>
-            </div>
-
-            <button
-              onClick={() => setShowAddBranch(true)}
-              className="bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold py-2 px-4 rounded-lg flex items-center gap-1.5 self-start shadow-md shadow-indigo-600/10 transition-all cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Add New Branch</span>
-            </button>
-          </div>
-
-          {/* Branch Cards Grid */}
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-            {branches.map(b => {
-              const isActive = b.id === activeBranchId;
-              return (
-                <div 
-                  key={b.id} 
-                  className={`p-5 rounded-2xl border transition-all flex flex-col justify-between ${
-                    isActive 
-                      ? 'bg-indigo-950/20 border-indigo-500/40 shadow-lg shadow-indigo-900/10 ring-1 ring-indigo-500/30' 
-                      : 'bg-slate-900/40 border-slate-800 hover:border-slate-700 hover:bg-slate-900/60'
-                  }`}
-                >
-                  <div>
-                    <div className="flex items-start justify-between gap-2 mb-3">
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <h3 className="font-bold text-white text-base">{b.branch_name}</h3>
-                          {isActive && (
-                            <span className="text-[10px] px-2 py-0.5 bg-indigo-500/20 text-indigo-300 font-bold rounded-full border border-indigo-500/30">
-                              Active
-                            </span>
-                          )}
+              {/* Low-stock Quick Reorder List */}
+              {currentLowStock.length > 0 && (
+                <div className="glass-panel p-6 rounded-2xl border border-amber-500/20">
+                  <div className="flex items-center justify-between mb-4">
+                    <h2 className="text-base font-bold text-white flex items-center gap-2">
+                      <AlertTriangle className="w-4 h-4 text-amber-400" />
+                      {t('owner.lowStockAttention', { count: formatNumber(currentLowStock.length) })}
+                    </h2>
+                    <button
+                      onClick={() => speakAllAlerts(currentLowStock, activeBranch?.branch_name, false)}
+                      className="px-3 py-1.5 rounded-lg bg-purple-600/20 border border-purple-500/30 text-purple-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Volume2 className="w-3.5 h-3.5" /> {t('common.speak')}
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+                    {currentLowStock.slice(0, 6).map(p => (
+                      <div key={p.id} className="p-3.5 rounded-xl bg-slate-900/70 border border-slate-800 flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-white truncate">{p.name}</div>
+                          <div className="text-[11px] text-red-400">
+                            {t('owner.remainingOfMin', {
+                              qty: formatNumber(p.quantity_in_stock),
+                              min: formatNumber(p.low_stock_threshold),
+                              unit: tUnit(p.unit)
+                            })}
+                          </div>
+                          <div className="text-[10px] text-slate-400 truncate">
+                            {p.merchant_name ? t('owner.supplierLabel', { name: p.merchant_name }) : t('common.noMerchantLinked')}
+                          </div>
                         </div>
-                        <p className="text-xs text-slate-400 font-medium mt-0.5">{b.shop_name}</p>
+                        <button
+                          onClick={() => setOrderModalItem({
+                            product_id: p.id,
+                            product_name: p.name,
+                            quantity_in_stock: p.quantity_in_stock,
+                            low_stock_threshold: p.low_stock_threshold,
+                            unit: p.unit || 'units',
+                            merchant_id: p.merchant_id,
+                            suggested_qty: p.reorder_quantity > 0
+                              ? p.reorder_quantity
+                              : Math.max(p.low_stock_threshold * 2 - p.quantity_in_stock, p.low_stock_threshold, 5)
+                          })}
+                          className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold shrink-0 flex items-center gap-1 cursor-pointer"
+                        >
+                          <MessageSquare className="w-3 h-3" /> {t('common.order')}
+                        </button>
                       </div>
-
-                      {/* Voice speaker button for this branch */}
-                      <button
-                        onClick={() => {
-                          const branchAlerts = allBranchAlerts.filter(a => a.branch_id === b.id);
-                          speakAllAlerts(branchAlerts, b.branch_name, false);
-                        }}
-                        className="p-2 bg-purple-500/10 hover:bg-purple-500/20 text-purple-300 border border-purple-500/20 rounded-xl transition-all cursor-pointer"
-                        title={`Announce low stock alerts for ${b.branch_name}`}
-                      >
-                        <Volume2 className="w-4 h-4" />
-                      </button>
-                    </div>
-
-                    <div className="space-y-1.5 text-xs text-slate-400 mb-4">
-                      <p className="flex items-center gap-2">
-                        <MapPin className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                        <span className="truncate">{b.address}</span>
-                      </p>
-                      <p className="flex items-center gap-2">
-                        <Phone className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                        <span>{b.contact}</span>
-                      </p>
-                      <p className="flex items-center gap-2">
-                        <Clock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                        <span>{b.hours}</span>
-                      </p>
-                    </div>
-                  </div>
-
-                  <div>
-                    {/* Stats Pill Badges */}
-                    <div className="grid grid-cols-3 gap-2 py-3 border-t border-slate-800/80 text-center text-xs mb-3">
-                      <div className="bg-slate-950/40 p-1.5 rounded-lg border border-slate-800/60">
-                        <span className="block font-bold text-white">{b.product_count}</span>
-                        <span className="text-[10px] text-slate-500">Products</span>
-                      </div>
-                      <div className="bg-slate-950/40 p-1.5 rounded-lg border border-slate-800/60">
-                        <span className="block font-bold text-white">{b.worker_count}</span>
-                        <span className="text-[10px] text-slate-500">Staff</span>
-                      </div>
-                      <div className={`p-1.5 rounded-lg border ${
-                        b.low_stock_count > 0 
-                          ? 'bg-red-500/10 border-red-500/25 text-red-400 font-bold' 
-                          : 'bg-emerald-500/10 border-emerald-500/25 text-emerald-400 font-bold'
-                      }`}>
-                        <span className="block">{b.low_stock_count}</span>
-                        <span className="text-[10px]">{b.low_stock_count > 0 ? 'Low Stock' : 'Stock OK'}</span>
-                      </div>
-                    </div>
-
-                    {/* Switch Button */}
-                    {!isActive ? (
-                      <button
-                        onClick={() => handleSwitchBranch(b.id)}
-                        className="w-full py-2 px-3 bg-slate-800 hover:bg-indigo-600 text-slate-200 hover:text-white rounded-xl text-xs font-semibold transition-all border border-slate-700 hover:border-indigo-500 cursor-pointer"
-                      >
-                        Switch to this Branch
-                      </button>
-                    ) : (
-                      <div className="w-full py-2 px-3 bg-indigo-500/15 text-indigo-300 rounded-xl text-xs font-bold text-center border border-indigo-500/30">
-                        ✓ Currently Managing This Branch
-                      </div>
-                    )}
+                    ))}
                   </div>
                 </div>
-              );
-            })}
-          </div>
-        </section>
-
-
-        {/* CHARTS & BRANCH DETAILS SETTINGS GRID */}
-        <section className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-          
-          {/* Recharts Bar Chart */}
-          <div className="lg:col-span-7 glass-panel p-6 rounded-2xl shadow-xl flex flex-col min-h-[350px]">
-            <div className="flex items-center justify-between mb-4">
-              <div>
-                <h2 className="text-lg font-semibold text-white">Sales & Unit Trends</h2>
-                <p className="text-xs text-slate-400">Monthly units sold for {activeBranch?.branch_name || 'Active Branch'}</p>
-              </div>
-            </div>
-            
-            <div className="flex-grow w-full">
-              {summary.chartData.length === 0 ? (
-                <div className="h-full flex items-center justify-center text-slate-500 text-sm">No sales records to plot.</div>
-              ) : (
-                <ResponsiveContainer width="100%" height={300}>
-                  <BarChart data={summary.chartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#1f2937" />
-                    <XAxis dataKey="month" stroke="#94a3b8" fontSize={11} />
-                    <YAxis stroke="#94a3b8" fontSize={11} />
-                    <Tooltip contentStyle={{ backgroundColor: '#0f172a', borderColor: '#334155', color: '#fff' }} />
-                    <Legend wrapperStyle={{ fontSize: 11, paddingTop: 10 }} />
-                    {productKeys.map((pKey, idx) => (
-                      <Bar key={pKey} dataKey={pKey} fill={colors[idx % colors.length]} radius={[4, 4, 0, 0]} />
-                    ))}
-                  </BarChart>
-                </ResponsiveContainer>
               )}
-            </div>
-          </div>
+            </>
+          )}
 
-          {/* Branch Details Settings Form */}
-          <div className="lg:col-span-5 glass-panel p-6 rounded-2xl shadow-xl flex flex-col">
-            <h2 className="text-lg font-semibold text-white mb-1">Branch Details & Settings</h2>
-            <p className="text-xs text-slate-400 mb-4">Editing details for: <span className="font-semibold text-indigo-400">{activeBranch?.branch_name}</span></p>
-            
-            <form onSubmit={handleUpdateShop} className="space-y-4 text-sm flex-grow">
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-slate-400 text-xs mb-1">Branch Name</label>
-                  <input
-                    type="text"
-                    required
-                    className="w-full bg-slate-900 border border-slate-700/60 rounded-lg py-2 px-3 text-white placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 text-xs"
-                    value={shopForm.branch_name}
-                    onChange={(e) => setShopForm({ ...shopForm, branch_name: e.target.value })}
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-400 text-xs mb-1">Shop / Brand</label>
-                  <input
-                    type="text"
-                    required
-                    className="w-full bg-slate-900 border border-slate-700/60 rounded-lg py-2 px-3 text-white placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 text-xs"
-                    value={shopForm.shop_name}
-                    onChange={(e) => setShopForm({ ...shopForm, shop_name: e.target.value })}
-                  />
-                </div>
-              </div>
+          {/* 2. PRODUCTS */}
+          {activeTab === 'products' && (
+            <ProductsInventoryTab
+              mode="products"
+              products={products}
+              activeBranchName={activeBranch?.branch_name}
+              targetProfitMarkup={targetProfitMargin}
+              onApplyMarkupAtCost={handleApplyMarkupToAtCost}
+              onAddProduct={() => { setProductForm({ ...EMPTY_PRODUCT_FORM, branch_id: activeBranchId || '' }); setShowAddProduct(true); }}
+              onEditProduct={(p) => setEditingProduct({ ...p, merchant_id: p.merchant_id || '' })}
+              onDeleteProduct={handleDeleteProduct}
+              onSpeakProduct={(p) => speakProductAlert(p, activeBranch?.branch_name)}
+              onSpeakAllLow={() => speakAllAlerts(currentLowStock, activeBranch?.branch_name, false)}
+              onOpenOrderModal={(item) => setOrderModalItem(item)}
+            />
+          )}
 
-              <div>
-                <label className="block text-slate-400 text-xs mb-1">Branch Address</label>
-                <input
-                  type="text"
-                  required
-                  className="w-full bg-slate-900 border border-slate-700/60 rounded-lg py-2 px-3 text-white placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 text-xs"
-                  value={shopForm.address}
-                  onChange={(e) => setShopForm({ ...shopForm, address: e.target.value })}
-                />
-              </div>
+          {/* 3. INVENTORY */}
+          {activeTab === 'inventory' && (
+            <ProductsInventoryTab
+              mode="inventory"
+              products={products}
+              activeBranchName={activeBranch?.branch_name}
+              targetProfitMarkup={targetProfitMargin}
+              onApplyMarkupAtCost={handleApplyMarkupToAtCost}
+              onAddProduct={() => { setProductForm({ ...EMPTY_PRODUCT_FORM, branch_id: activeBranchId || '' }); setShowAddProduct(true); }}
+              onEditProduct={(p) => setEditingProduct({ ...p, merchant_id: p.merchant_id || '' })}
+              onDeleteProduct={handleDeleteProduct}
+              onSpeakProduct={(p) => speakProductAlert(p, activeBranch?.branch_name)}
+              onSpeakAllLow={() => speakAllAlerts(currentLowStock, activeBranch?.branch_name, false)}
+              onOpenOrderModal={(item) => setOrderModalItem(item)}
+            />
+          )}
 
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-slate-400 text-xs mb-1">Contact Phone</label>
-                  <input
-                    type="text"
-                    required
-                    className="w-full bg-slate-900 border border-slate-700/60 rounded-lg py-2 px-3 text-white placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 text-xs"
-                    value={shopForm.contact}
-                    onChange={(e) => setShopForm({ ...shopForm, contact: e.target.value })}
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-400 text-xs mb-1">Tax / GSTIN ID</label>
-                  <input
-                    type="text"
-                    required
-                    className="w-full bg-slate-900 border border-slate-700/60 rounded-lg py-2 px-3 text-white placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 text-xs"
-                    value={shopForm.tax_id}
-                    onChange={(e) => setShopForm({ ...shopForm, tax_id: e.target.value })}
-                  />
-                </div>
-              </div>
+          {/* 4. SALES */}
+          {activeTab === 'sales' && (
+            <SalesTab
+              activeBranchId={activeBranchId}
+              activeBranchName={activeBranch?.branch_name}
+              workers={workers}
+              products={products}
+              onSaleRecorded={(saleData) => {
+                fetchDashboardData(activeBranchId);
+                if (saleData?.low_stock_alert) {
+                  setTimeout(() => {
+                    speakProductAlert({
+                      name: saleData.low_stock_alert.product_name,
+                      quantity_in_stock: saleData.low_stock_alert.remaining_stock,
+                      unit: saleData.low_stock_alert.unit
+                    }, activeBranch?.branch_name);
+                  }, 2500);
+                }
+              }}
+              onSpeakSale={speakSaleAlert}
+              showToast={showToast}
+            />
+          )}
 
-              <div>
-                <label className="block text-slate-400 text-xs mb-1">Operating Hours</label>
-                <input
-                  type="text"
-                  required
-                  className="w-full bg-slate-900 border border-slate-700/60 rounded-lg py-2 px-3 text-white placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 text-xs"
-                  value={shopForm.hours}
-                  onChange={(e) => setShopForm({ ...shopForm, hours: e.target.value })}
-                />
-              </div>
+          {/* 5. WORKERS */}
+          {activeTab === 'workers' && (
+            <WorkersTab
+              workers={workers}
+              branches={branches}
+              activeBranchId={activeBranchId}
+              onRefresh={() => fetchDashboardData(activeBranchId)}
+              showToast={showToast}
+            />
+          )}
 
-              <button
-                type="submit"
-                className="w-full bg-slate-800 hover:bg-slate-700 text-white font-medium py-2 px-4 rounded-lg border border-slate-700 hover:border-slate-600 transition-all text-xs cursor-pointer"
-              >
-                Save Branch Details
-              </button>
-            </form>
-          </div>
-        </section>
+          {/* 6. MERCHANTS */}
+          {activeTab === 'merchants' && (
+            <MerchantsTab
+              merchants={merchants}
+              allProducts={products}
+              onRefresh={() => fetchDashboardData(activeBranchId)}
+              showToast={showToast}
+            />
+          )}
 
+          {/* 7. PURCHASE BILLS */}
+          {activeTab === 'bills' && (
+            <PurchaseBillTab
+              activeBranchId={activeBranchId}
+              activeBranchName={activeBranch?.branch_name}
+              targetProfitMargin={targetProfitMargin}
+              products={products}
+              merchants={merchants}
+              onInventoryUpdated={() => fetchDashboardData(activeBranchId)}
+              showToast={showToast}
+            />
+          )}
 
-        {/* INVENTORY STOCK CONTROL TABLE WITH VOICE ALERTS */}
-        <section className="glass-panel p-6 rounded-2xl shadow-xl">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-lg font-semibold text-white font-outfit">Inventory Stock Control</h2>
-                <span className="text-xs px-2.5 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-500/25 font-bold">
-                  {activeBranch?.branch_name || 'Active Branch'}
-                </span>
-              </div>
-              <p className="text-xs text-slate-400 mt-0.5">
-                Manage products, prices, and listen to voice warnings on low-stock items
-              </p>
-            </div>
+          {/* 8. NOTIFICATIONS */}
+          {activeTab === 'notifications' && (
+            <NotificationsTab
+              notifications={notifications}
+              activeBranchId={activeBranchId}
+              activeBranchName={activeBranch?.branch_name}
+              onMarkAsRead={handleMarkAsRead}
+              onMarkAllRead={handleMarkAllRead}
+              onSpeakNotification={speakNotification}
+              onSpeakAll={speakAllAlerts}
+              onOpenOrderModal={(n) => setOrderModalItem(n)}
+              ordersRefreshKey={ordersRefreshKey}
+              showToast={showToast}
+            />
+          )}
 
-            <div className="flex items-center gap-3">
-              {currentBranchLowStockCount > 0 && (
-                <button
-                  onClick={() => {
-                    const lowStockItems = products.filter(p => p.quantity_in_stock < p.low_stock_threshold);
-                    speakAllAlerts(lowStockItems, activeBranch?.branch_name, false);
-                  }}
-                  className="bg-purple-600/20 hover:bg-purple-600/30 text-purple-300 border border-purple-500/30 text-xs font-semibold py-2 px-3.5 rounded-lg flex items-center gap-1.5 transition-all cursor-pointer"
-                  title="Announce all low stock items in this branch"
-                >
-                  <Volume2 className="w-4 h-4 text-purple-400" />
-                  <span>Hear Branch Alerts ({currentBranchLowStockCount})</span>
-                </button>
-              )}
+          {/* 9. REPORTS */}
+          {activeTab === 'reports' && (
+            <ReportsTab
+              activeBranchId={activeBranchId}
+              activeBranchName={activeBranch?.branch_name}
+            />
+          )}
 
-              <button
-                onClick={() => setShowAddProduct(true)}
-                className="bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold py-2 px-4 rounded-lg flex items-center gap-1.5 shadow-md shadow-indigo-600/10 transition-all cursor-pointer"
-              >
-                <Plus className="w-4 h-4" />
-                <span>Add Product</span>
-              </button>
-            </div>
-          </div>
-
-          <div className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-950/20">
-            <table className="w-full text-left border-collapse text-sm">
-              <thead>
-                <tr className="border-b border-slate-800 bg-slate-900/50 text-xs font-semibold text-slate-400 uppercase tracking-wider">
-                  <th className="py-3.5 px-4">Product Name</th>
-                  <th className="py-3.5 px-4">Category</th>
-                  <th className="py-3.5 px-4 text-center">Cost Price</th>
-                  <th className="py-3.5 px-4 text-center">Selling Price</th>
-                  <th className="py-3.5 px-4 text-center">Current Stock</th>
-                  <th className="py-3.5 px-4 text-center">Voice Alert</th>
-                  <th className="py-3.5 px-4 text-center">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800/60">
-                {products.length === 0 ? (
-                  <tr>
-                    <td colSpan="7" className="py-8 text-center text-slate-500">
-                      No inventory products found in {activeBranch?.branch_name}. Click "+ Add Product" to seed this branch.
-                    </td>
-                  </tr>
-                ) : (
-                  products.map(p => {
-                    const isLowStock = p.quantity_in_stock < p.low_stock_threshold;
-                    return (
-                      <tr key={p.id} className="hover:bg-slate-900/20 transition-colors">
-                        <td className="py-3.5 px-4 font-medium text-white flex items-center gap-2">
-                          {p.name}
-                          {isLowStock && (
-                            <span className="px-2 py-0.5 text-[9px] font-bold bg-red-500/15 border border-red-500/20 text-red-400 rounded-full">
-                              LOW STOCK ({p.quantity_in_stock}/{p.low_stock_threshold})
-                            </span>
-                          )}
-                        </td>
-                        <td className="py-3.5 px-4 text-slate-400">{p.category}</td>
-                        <td className="py-3.5 px-4 text-center text-slate-300 font-mono">₹{p.cost_price.toFixed(2)}</td>
-                        <td className="py-3.5 px-4 text-center text-emerald-400 font-mono">₹{p.selling_price.toFixed(2)}</td>
-                        <td className={`py-3.5 px-4 text-center font-bold ${isLowStock ? 'text-red-400' : 'text-indigo-400'}`}>
-                          {p.quantity_in_stock}
-                        </td>
-                        
-                        {/* Voice Alert Speaker Column */}
-                        <td className="py-3.5 px-4 text-center">
-                          {isLowStock ? (
-                            <button
-                              onClick={() => speakProductAlert(p, activeBranch?.branch_name)}
-                              className="p-1.5 bg-purple-500/15 hover:bg-purple-500/30 text-purple-300 hover:text-white rounded-lg transition-all inline-flex items-center gap-1 text-xs cursor-pointer"
-                              title="Listen to low stock voice alert"
-                            >
-                              <Volume2 className="w-3.5 h-3.5 text-purple-400" />
-                              <span className="text-[11px] font-semibold">Speak Alert</span>
-                            </button>
-                          ) : (
-                            <span className="text-[11px] text-slate-600">Optimal</span>
-                          )}
-                        </td>
-
-                        <td className="py-3.5 px-4 text-center">
-                          <button
-                            onClick={() => setEditingProduct(p)}
-                            className="p-1.5 bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-white rounded border border-slate-800 transition-all inline-flex items-center gap-1.5 text-xs cursor-pointer"
-                          >
-                            <Edit2 className="w-3.5 h-3.5" />
-                            <span>Edit/Restock</span>
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
-        </section>
-
-
-        {/* STAFF & WORKER MANAGEMENT */}
-        <section className="glass-panel p-6 rounded-2xl shadow-xl grid grid-cols-1 md:grid-cols-12 gap-8">
-          
-          {/* Workers Table */}
-          <div className="md:col-span-7 space-y-4">
-            <div>
-              <h2 className="text-lg font-semibold text-white">Staff Management</h2>
-              <p className="text-xs text-slate-400 mt-0.5">Review worker accounts across your retail branches</p>
-            </div>
-            
-            <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-950/20">
-              <table className="w-full text-left border-collapse text-sm">
-                <thead>
-                  <tr className="border-b border-slate-800 bg-slate-900/50 text-xs font-semibold text-slate-400 uppercase tracking-wider">
-                    <th className="py-3 px-4">Staff Member</th>
-                    <th className="py-3 px-4">Username</th>
-                    <th className="py-3 px-4">Assigned Branch</th>
-                    <th className="py-3 px-4 text-center">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800/60 text-xs">
-                  {workers.length === 0 ? (
-                    <tr>
-                      <td colSpan="4" className="py-8 text-center text-slate-500">No workers registered yet.</td>
-                    </tr>
-                  ) : (
-                    workers.map(w => (
-                      <tr key={w.id} className="hover:bg-slate-900/20 transition-colors">
-                        <td className="py-3.5 px-4 font-medium text-white">{w.name}</td>
-                        <td className="py-3.5 px-4 text-slate-400 font-mono font-bold">@{w.username}</td>
-                        <td className="py-3.5 px-4 text-indigo-300 font-medium">
-                          <span className="px-2 py-0.5 rounded bg-indigo-500/10 border border-indigo-500/20 text-[10px]">
-                            {w.branch_name || 'Main Branch'}
-                          </span>
-                        </td>
-                        <td className="py-3.5 px-4 text-center">
-                          <button
-                            onClick={() => handleDeleteWorker(w.id, w.name)}
-                            className="p-1.5 bg-red-950/20 hover:bg-red-950/40 text-red-400 hover:text-red-300 border border-red-900/20 hover:border-red-900/55 rounded transition-all inline-flex items-center gap-1 cursor-pointer"
-                            title="Delete Worker Account"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            <span>Remove</span>
-                          </button>
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          {/* Add Worker Form */}
-          <div className="md:col-span-5 glass-card p-5 rounded-xl border border-slate-800 flex flex-col justify-between">
-            <div>
-              <div className="flex items-center gap-2 mb-4">
-                <UserPlus className="w-4 h-4 text-indigo-400" />
-                <h3 className="text-sm font-semibold text-white">Add Worker Account</h3>
-              </div>
-              
-              <form onSubmit={handleAddWorker} className="space-y-3 text-xs">
-                <div>
-                  <label className="block text-slate-400 mb-1">Full Name</label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="John Doe"
-                    className="w-full bg-slate-900 border border-slate-700/60 rounded-lg py-2 px-3 text-white placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                    value={workerForm.name}
-                    onChange={(e) => setWorkerForm({ ...workerForm, name: e.target.value })}
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-slate-400 mb-1">Username (Login ID)</label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="johndoe (min 3 chars)"
-                    className="w-full bg-slate-900 border border-slate-700/60 rounded-lg py-2 px-3 text-white placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                    value={workerForm.username}
-                    onChange={(e) => setWorkerForm({ ...workerForm, username: e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, '') })}
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-slate-400 mb-1">Password</label>
-                  <input
-                    type="password"
-                    required
-                    placeholder="Min 6 characters"
-                    className="w-full bg-slate-900 border border-slate-700/60 rounded-lg py-2 px-3 text-white placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                    value={workerForm.password}
-                    onChange={(e) => setWorkerForm({ ...workerForm, password: e.target.value })}
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-slate-400 mb-1">Assign to Branch</label>
-                  <select
-                    className="w-full bg-slate-900 border border-slate-700/60 rounded-lg py-2 px-3 text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                    value={workerForm.branch_id || activeBranchId || ''}
-                    onChange={(e) => setWorkerForm({ ...workerForm, branch_id: e.target.value })}
-                  >
-                    {branches.map(b => (
-                      <option key={b.id} value={b.id}>
-                        {b.branch_name} ({b.address})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <button
-                  type="submit"
-                  className="w-full mt-2 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold py-2 px-4 rounded-lg shadow-md shadow-indigo-600/10 transition-all text-xs cursor-pointer"
-                >
-                  Create Worker Login
-                </button>
-              </form>
-            </div>
-          </div>
-        </section>
-
-      </main>
-
-      {/* FOOTER */}
-      <footer className="py-6 border-t border-slate-800/80 bg-slate-950/40 text-center text-xs text-slate-500">
-        <p>© 2026 AuraRetail Systems. Multi-Branch Operations & Voice Stock Alert Suite.</p>
-      </footer>
-
+          {/* 10. SETTINGS */}
+          {activeTab === 'settings' && (
+            <SettingsTab
+              user={user}
+              shopForm={shopForm}
+              setShopForm={setShopForm}
+              onUpdateShop={handleUpdateShop}
+              branches={branches}
+              activeBranchId={activeBranchId}
+              onSwitchBranch={handleSwitchBranch}
+              onOpenAddBranch={() => setShowAddBranch(true)}
+              voiceEnabled={voiceEnabled}
+              voiceLanguage={appLanguage}
+              voiceError={voiceError}
+              serverTtsConfigured={serverTtsConfigured}
+              serverTtsProvider={serverTtsProvider}
+              availableLanguages={availableLanguages}
+              detectedVoices={detectedVoices}
+              lastPlayedInfo={voiceLastPlayedInfo}
+              browserInfo={browserInfo}
+              voicesChangedCount={voicesChangedCount}
+              onSavePreferences={updatePreferences}
+              onTestVoice={testVoice}
+              onRefreshVoices={refreshVoices}
+              showToast={showToast}
+            />
+          )}
+        </main>
+      </div>
 
       {/* ADD BRANCH MODAL */}
       {showAddBranch && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-          <div className="glass-panel w-full max-w-md rounded-2xl p-6 shadow-2xl relative border border-slate-700 animate-in fade-in zoom-in-95 duration-150">
-            <button 
-              onClick={() => setShowAddBranch(false)}
-              className="absolute top-4 right-4 text-slate-400 hover:text-white cursor-pointer"
-            >
-              <X className="w-5 h-5" />
-            </button>
-
-            <div className="flex items-center gap-2 mb-4">
-              <Building2 className="w-5 h-5 text-indigo-400" />
-              <h3 className="text-base font-bold text-white font-outfit">Add New Store Branch</h3>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+          <div className="glass-panel w-full max-w-md rounded-2xl p-6 border border-slate-700 shadow-2xl">
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-base font-bold text-white flex items-center gap-2">
+                <Building2 className="w-5 h-5 text-indigo-400" /> {t('owner.addNewBranch')}
+              </h3>
+              <button onClick={() => setShowAddBranch(false)} className="text-slate-400 hover:text-white cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
             </div>
-            
-            <form onSubmit={handleAddBranch} className="space-y-3.5 text-xs">
+            <form onSubmit={handleAddBranch} className="space-y-3 text-xs">
               <div>
-                <label className="block text-slate-400 mb-1">Branch Name</label>
-                <input
-                  type="text" required placeholder="e.g. Bellevue Uptown or Airport Mall"
-                  className="w-full bg-slate-900 border border-slate-700/60 rounded-lg py-2 px-3 text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                  value={branchForm.branch_name}
-                  onChange={(e) => setBranchForm({ ...branchForm, branch_name: e.target.value })}
-                />
+                <label className="block text-slate-400 mb-1">{t('owner.branchNameReq')}</label>
+                <input type="text" required value={branchForm.branch_name} onChange={(e) => setBranchForm({ ...branchForm, branch_name: e.target.value })}
+                  className="w-full bg-slate-900 border border-slate-700 rounded-lg py-2 px-3 text-white" />
               </div>
-
               <div>
-                <label className="block text-slate-400 mb-1">Shop / Company Brand</label>
-                <input
-                  type="text" required
-                  className="w-full bg-slate-900 border border-slate-700/60 rounded-lg py-2 px-3 text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                  value={branchForm.shop_name}
-                  onChange={(e) => setBranchForm({ ...branchForm, shop_name: e.target.value })}
-                />
+                <label className="block text-slate-400 mb-1">{t('owner.shopNameReq')}</label>
+                <input type="text" required value={branchForm.shop_name} onChange={(e) => setBranchForm({ ...branchForm, shop_name: e.target.value })}
+                  className="w-full bg-slate-900 border border-slate-700 rounded-lg py-2 px-3 text-white" />
               </div>
-
               <div>
-                <label className="block text-slate-400 mb-1">Branch Address</label>
-                <input
-                  type="text" required placeholder="e.g. 789 Bellevue Square, Bellevue, WA"
-                  className="w-full bg-slate-900 border border-slate-700/60 rounded-lg py-2 px-3 text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                  value={branchForm.address}
-                  onChange={(e) => setBranchForm({ ...branchForm, address: e.target.value })}
-                />
+                <label className="block text-slate-400 mb-1">{t('owner.addressLabel')}</label>
+                <input type="text" value={branchForm.address} onChange={(e) => setBranchForm({ ...branchForm, address: e.target.value })}
+                  className="w-full bg-slate-900 border border-slate-700 rounded-lg py-2 px-3 text-white" />
               </div>
-
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-slate-400 mb-1">Contact Phone</label>
-                  <input
-                    type="text" required placeholder="+1 (425) 555-0244"
-                    className="w-full bg-slate-900 border border-slate-700/60 rounded-lg py-2 px-3 text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                    value={branchForm.contact}
-                    onChange={(e) => setBranchForm({ ...branchForm, contact: e.target.value })}
-                  />
+                  <label className="block text-slate-400 mb-1">{t('owner.contactPhoneReq')}</label>
+                  <input type="text" required value={branchForm.contact} onChange={(e) => setBranchForm({ ...branchForm, contact: e.target.value })}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg py-2 px-3 text-white" />
                 </div>
                 <div>
-                  <label className="block text-slate-400 mb-1">Tax / Registration ID</label>
-                  <input
-                    type="text" required placeholder="TX-123456"
-                    className="w-full bg-slate-900 border border-slate-700/60 rounded-lg py-2 px-3 text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                    value={branchForm.tax_id}
-                    onChange={(e) => setBranchForm({ ...branchForm, tax_id: e.target.value })}
-                  />
+                  <label className="block text-slate-400 mb-1">{t('owner.gstinLabel')}</label>
+                  <input type="text" value={branchForm.tax_id} onChange={(e) => setBranchForm({ ...branchForm, tax_id: e.target.value })}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg py-2 px-3 text-white" />
                 </div>
               </div>
-
               <div>
-                <label className="block text-slate-400 mb-1">Operating Hours</label>
-                <input
-                  type="text" required placeholder="9:00 AM - 9:00 PM"
-                  className="w-full bg-slate-900 border border-slate-700/60 rounded-lg py-2 px-3 text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                  value={branchForm.hours}
-                  onChange={(e) => setBranchForm({ ...branchForm, hours: e.target.value })}
-                />
+                <label className="block text-slate-400 mb-1">{t('owner.operatingHours')}</label>
+                <input type="text" placeholder={t('owner.hoursPlaceholder')} value={branchForm.hours} onChange={(e) => setBranchForm({ ...branchForm, hours: e.target.value })}
+                  className="w-full bg-slate-900 border border-slate-700 rounded-lg py-2 px-3 text-white" />
               </div>
-
-              <div className="flex gap-3 mt-5 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setShowAddBranch(false)}
-                  className="flex-1 bg-slate-900 hover:bg-slate-800 text-slate-400 py-2 px-4 rounded-lg border border-slate-800 cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="flex-1 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold py-2 px-4 rounded-lg shadow-md shadow-indigo-600/10 cursor-pointer"
-                >
-                  Create Branch
-                </button>
+              <div className="flex gap-3 pt-2">
+                <button type="button" onClick={() => setShowAddBranch(false)} className="flex-1 py-2 rounded-xl bg-slate-900 border border-slate-700 text-slate-300 cursor-pointer">{t('common.cancel')}</button>
+                <button type="submit" className="flex-1 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold cursor-pointer">{t('owner.createBranch')}</button>
               </div>
             </form>
           </div>
         </div>
       )}
-
 
       {/* ADD PRODUCT MODAL */}
       {showAddProduct && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-          <div className="glass-panel w-full max-w-md rounded-2xl p-6 shadow-2xl relative border border-slate-800 animate-in fade-in zoom-in-95 duration-150">
-            <button 
-              onClick={() => setShowAddProduct(false)}
-              className="absolute top-4 right-4 text-slate-400 hover:text-white cursor-pointer"
-            >
-              <X className="w-5 h-5" />
-            </button>
-
-            <h3 className="text-base font-bold text-white mb-4 font-outfit">Add New Product</h3>
-            
-            <form onSubmit={handleAddProduct} className="space-y-4 text-xs">
-              <div>
-                <label className="block text-slate-400 mb-1">Target Branch</label>
-                <select
-                  className="w-full bg-slate-900 border border-slate-700/60 rounded-lg py-2 px-3 text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                  value={productForm.branch_id || activeBranchId || ''}
-                  onChange={(e) => setProductForm({ ...productForm, branch_id: e.target.value })}
-                >
-                  {branches.map(b => (
-                    <option key={b.id} value={b.id}>
-                      {b.branch_name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-slate-400 mb-1">Product Name</label>
-                <input
-                  type="text" required placeholder="e.g. Organic Honey"
-                  className="w-full bg-slate-900 border border-slate-700/60 rounded-lg py-2 px-3 text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                  value={productForm.name}
-                  onChange={(e) => setProductForm({ ...productForm, name: e.target.value })}
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4 overflow-y-auto">
+          <div className="glass-panel w-full max-w-lg rounded-2xl p-6 border border-slate-700 shadow-2xl my-auto">
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-base font-bold text-white">{t('owner.addNewProduct')}</h3>
+              <button onClick={() => setShowAddProduct(false)} className="text-slate-400 hover:text-white cursor-pointer"><X className="w-5 h-5" /></button>
+            </div>
+            <form onSubmit={handleAddProduct} className="space-y-3.5 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-slate-400 mb-1">Category</label>
-                  <input
-                    type="text" required placeholder="e.g. Pantry"
-                    className="w-full bg-slate-900 border border-slate-700/60 rounded-lg py-2 px-3 text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                    value={productForm.category}
-                    onChange={(e) => setProductForm({ ...productForm, category: e.target.value })}
-                  />
+                  <label className="block text-slate-400 mb-1">{t('common.branch')}</label>
+                  <select value={productForm.branch_id || activeBranchId || ''} onChange={(e) => setProductForm({ ...productForm, branch_id: e.target.value })}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg py-2 px-3 text-white">
+                    {branches.map(b => <option key={b.id} value={b.id}>{b.branch_name}</option>)}
+                  </select>
                 </div>
                 <div>
-                  <label className="block text-slate-400 mb-1">Low Stock Limit (Threshold)</label>
-                  <input
-                    type="number" required
-                    className="w-full bg-slate-900 border border-slate-700/60 rounded-lg py-2 px-3 text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                    value={productForm.low_stock_threshold}
-                    onChange={(e) => setProductForm({ ...productForm, low_stock_threshold: e.target.value })}
-                  />
+                  <label className="block text-slate-400 mb-1">{t('owner.merchantSupplier')}</label>
+                  <select value={productForm.merchant_id} onChange={(e) => setProductForm({ ...productForm, merchant_id: e.target.value })}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg py-2 px-3 text-white">
+                    <option value="">-- {t('common.optional')} --</option>
+                    {merchants.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
+                  </select>
                 </div>
               </div>
-
-              <div className="grid grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-slate-400 mb-1">Cost (₹)</label>
-                  <input
-                    type="number" step="0.01" required placeholder="0.00"
-                    className="w-full bg-slate-900 border border-slate-700/60 rounded-lg py-2 px-3 text-white focus:outline-none focus:ring-1 focus:ring-indigo-500 font-mono"
-                    value={productForm.cost_price}
-                    onChange={(e) => setProductForm({ ...productForm, cost_price: e.target.value })}
-                  />
+                  <label className="block text-slate-400 mb-1">{t('owner.productNameReq')}</label>
+                  <input type="text" required value={productForm.name} onChange={(e) => setProductForm({ ...productForm, name: e.target.value })}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg py-2 px-3 text-white" />
                 </div>
                 <div>
-                  <label className="block text-slate-400 mb-1">Sell (₹)</label>
-                  <input
-                    type="number" step="0.01" required placeholder="0.00"
-                    className="w-full bg-slate-900 border border-slate-700/60 rounded-lg py-2 px-3 text-white focus:outline-none focus:ring-1 focus:ring-indigo-500 font-mono"
-                    value={productForm.selling_price}
-                    onChange={(e) => setProductForm({ ...productForm, selling_price: e.target.value })}
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-400 mb-1">Initial Qty</label>
-                  <input
-                    type="number" required placeholder="0"
-                    className="w-full bg-slate-900 border border-slate-700/60 rounded-lg py-2 px-3 text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                    value={productForm.quantity_in_stock}
-                    onChange={(e) => setProductForm({ ...productForm, quantity_in_stock: e.target.value })}
-                  />
+                  <label className="block text-slate-400 mb-1">{t('owner.categoryReq')}</label>
+                  <input type="text" required value={productForm.category} onChange={(e) => setProductForm({ ...productForm, category: e.target.value })}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg py-2 px-3 text-white" />
                 </div>
               </div>
-
-              <div className="flex gap-3 mt-5 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setShowAddProduct(false)}
-                  className="flex-1 bg-slate-900 hover:bg-slate-800 text-slate-400 py-2 px-4 rounded-lg border border-slate-800 cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="flex-1 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold py-2 px-4 rounded-lg shadow-md shadow-indigo-600/10 cursor-pointer"
-                >
-                  Add Product
-                </button>
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-slate-400 mb-1">{t('owner.costPriceReq')}</label>
+                  <input
+                    type="number" step="0.01" min="0" required value={productForm.cost_price}
+                    onChange={(e) => {
+                      const nextCost = e.target.value;
+                      const calc = calculateMarginPricing(nextCost, targetProfitMargin, 1);
+                      setProductForm({
+                        ...productForm,
+                        cost_price: nextCost,
+                        selling_price: nextCost !== '' ? String(calc.suggested_selling_price) : ''
+                      });
+                    }}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg py-2 px-3 text-white font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-400 mb-1">{t('owner.sellingPriceReq')}</label>
+                  <input type="number" step="0.01" min="0" required value={productForm.selling_price} onChange={(e) => setProductForm({ ...productForm, selling_price: e.target.value })}
+                    className="w-full bg-slate-900 border border-emerald-500/40 rounded-lg py-2 px-3 text-emerald-300 font-mono font-bold" />
+                </div>
+                <div>
+                  <label className="block text-slate-400 mb-1">{t('owner.initialStockReq')}</label>
+                  <input type="number" min="0" required value={productForm.quantity_in_stock} onChange={(e) => setProductForm({ ...productForm, quantity_in_stock: e.target.value })}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg py-2 px-3 text-white" />
+                </div>
+              </div>
+              {productForm.cost_price !== '' && (() => {
+                const calc = calculateMarginPricing(productForm.cost_price, targetProfitMargin, productForm.quantity_in_stock || 1);
+                const actualSell = Number(productForm.selling_price || 0);
+                const profitUnit = actualSell - Number(productForm.cost_price || 0);
+                return (
+                  <div className="bg-emerald-950/20 border border-emerald-500/25 rounded-xl px-3 py-2 text-[11px] flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-slate-300">
+                      {t('owner.markupSuggested', { percent: targetProfitMargin })}{' '}
+                      <strong className="text-indigo-300 font-mono">{formatCurrency(calc.suggested_selling_price)}</strong>
+                    </span>
+                    <span className={`font-mono font-bold ${profitUnit >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                      {t('owner.profitPerUnitLabel', { amount: formatCurrency(profitUnit) })}
+                    </span>
+                  </div>
+                );
+              })()}
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-slate-400 mb-1">{t('common.unit')}</label>
+                  <input type="text" placeholder={t('owner.unitPlaceholder')} value={productForm.unit} onChange={(e) => setProductForm({ ...productForm, unit: e.target.value })}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg py-2 px-3 text-white" />
+                </div>
+                <div>
+                  <label className="block text-slate-400 mb-1">{t('owner.minThresholdReq')}</label>
+                  <input type="number" min="0" required value={productForm.low_stock_threshold} onChange={(e) => setProductForm({ ...productForm, low_stock_threshold: e.target.value })}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg py-2 px-3 text-white" />
+                </div>
+                <div>
+                  <label className="block text-slate-400 mb-1">{t('owner.reorderQtyLabel')}</label>
+                  <input type="number" min="0" placeholder={t('common.auto')} value={productForm.reorder_quantity} onChange={(e) => setProductForm({ ...productForm, reorder_quantity: e.target.value })}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg py-2 px-3 text-white" />
+                </div>
+              </div>
+              <div className="flex gap-3 pt-2">
+                <button type="button" onClick={() => setShowAddProduct(false)} className="flex-1 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-slate-300 cursor-pointer">{t('common.cancel')}</button>
+                <button type="submit" className="flex-1 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold cursor-pointer">{t('owner.addProductBtn')}</button>
               </div>
             </form>
           </div>
         </div>
       )}
-
 
       {/* EDIT / RESTOCK PRODUCT MODAL */}
       {editingProduct && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-          <div className="glass-panel w-full max-w-md rounded-2xl p-6 shadow-2xl relative border border-slate-800 animate-in fade-in zoom-in-95 duration-150">
-            <button 
-              onClick={() => setEditingProduct(null)}
-              className="absolute top-4 right-4 text-slate-400 hover:text-white cursor-pointer"
-            >
-              <X className="w-5 h-5" />
-            </button>
-
-            <h3 className="text-base font-bold text-white mb-4 font-outfit">Edit & Restock Product</h3>
-            
-            <form onSubmit={handleEditProduct} className="space-y-4 text-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4 overflow-y-auto">
+          <div className="glass-panel w-full max-w-lg rounded-2xl p-6 border border-slate-700 shadow-2xl my-auto">
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-base font-bold text-white">{t('owner.editRestockProduct')}</h3>
+              <button onClick={() => setEditingProduct(null)} className="text-slate-400 hover:text-white cursor-pointer"><X className="w-5 h-5" /></button>
+            </div>
+            <form onSubmit={handleEditProduct} className="space-y-3.5 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-400 mb-1">{t('owner.productNameReq')}</label>
+                  <input type="text" required value={editingProduct.name} onChange={(e) => setEditingProduct({ ...editingProduct, name: e.target.value })}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg py-2 px-3 text-white" />
+                </div>
+                <div>
+                  <label className="block text-slate-400 mb-1">{t('owner.categoryReq')}</label>
+                  <input type="text" required value={editingProduct.category} onChange={(e) => setEditingProduct({ ...editingProduct, category: e.target.value })}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg py-2 px-3 text-white" />
+                </div>
+              </div>
               <div>
-                <label className="block text-slate-400 mb-1">Product Name</label>
-                <input
-                  type="text" required
-                  className="w-full bg-slate-900 border border-slate-700/60 rounded-lg py-2 px-3 text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                  value={editingProduct.name}
-                  onChange={(e) => setEditingProduct({ ...editingProduct, name: e.target.value })}
-                />
+                <label className="block text-slate-400 mb-1">{t('owner.linkedMerchantSupplier')}</label>
+                <select value={editingProduct.merchant_id || ''} onChange={(e) => setEditingProduct({ ...editingProduct, merchant_id: e.target.value })}
+                  className="w-full bg-slate-900 border border-slate-700 rounded-lg py-2 px-3 text-white">
+                  <option value="">-- {t('common.none')} --</option>
+                  {merchants.map(m => <option key={m.id} value={m.id}>{m.name}{m.business_name ? ` (${m.business_name})` : ''}</option>)}
+                </select>
               </div>
-
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-3 gap-3">
                 <div>
-                  <label className="block text-slate-400 mb-1">Category</label>
-                  <input
-                    type="text" required
-                    className="w-full bg-slate-900 border border-slate-700/60 rounded-lg py-2 px-3 text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                    value={editingProduct.category}
-                    onChange={(e) => setEditingProduct({ ...editingProduct, category: e.target.value })}
-                  />
+                  <label className="block text-slate-400 mb-1">{t('owner.costPriceReq')}</label>
+                  <input type="number" step="0.01" min="0" required value={editingProduct.cost_price} onChange={(e) => setEditingProduct({ ...editingProduct, cost_price: e.target.value })}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg py-2 px-3 text-white font-mono" />
                 </div>
                 <div>
-                  <label className="block text-slate-400 mb-1">Low Stock Limit</label>
-                  <input
-                    type="number" required
-                    className="w-full bg-slate-900 border border-slate-700/60 rounded-lg py-2 px-3 text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                    value={editingProduct.low_stock_threshold}
-                    onChange={(e) => setEditingProduct({ ...editingProduct, low_stock_threshold: e.target.value })}
-                  />
+                  <label className="block text-slate-400 mb-1">{t('owner.sellingPriceReq')}</label>
+                  <input type="number" step="0.01" min="0" required value={editingProduct.selling_price} onChange={(e) => setEditingProduct({ ...editingProduct, selling_price: e.target.value })}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg py-2 px-3 text-white font-mono" />
+                </div>
+                <div>
+                  <label className="block text-amber-400 font-semibold mb-1">{t('owner.stockQtyReq')}</label>
+                  <input type="number" min="0" required value={editingProduct.quantity_in_stock} onChange={(e) => setEditingProduct({ ...editingProduct, quantity_in_stock: e.target.value })}
+                    className="w-full bg-slate-900 border border-amber-500/50 rounded-lg py-2 px-3 text-white font-bold" />
                 </div>
               </div>
-
-              <div className="grid grid-cols-3 gap-4">
+              {(() => {
+                const calc = calculateMarginPricing(editingProduct.cost_price, targetProfitMargin, 1);
+                const profitUnit = Number(editingProduct.selling_price || 0) - Number(editingProduct.cost_price || 0);
+                return (
+                  <div className="bg-slate-900/70 border border-slate-800 rounded-xl px-3 py-2 text-[11px] flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-slate-300">
+                      {t('owner.markupSuggested', { percent: targetProfitMargin })}{' '}
+                      <strong className="text-indigo-300 font-mono">{formatCurrency(calc.suggested_selling_price)}</strong>
+                      <button
+                        type="button"
+                        onClick={() => setEditingProduct({ ...editingProduct, selling_price: String(calc.suggested_selling_price) })}
+                        className="ml-2 text-indigo-400 hover:text-indigo-300 underline cursor-pointer"
+                      >
+                        {t('common.apply')}
+                      </button>
+                    </span>
+                    <span className={`font-mono font-bold ${profitUnit >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                      {t('owner.profitPerUnitLabel', { amount: formatCurrency(profitUnit) })}
+                    </span>
+                  </div>
+                );
+              })()}
+              <div className="grid grid-cols-3 gap-3">
                 <div>
-                  <label className="block text-slate-400 mb-1">Cost (₹)</label>
-                  <input
-                    type="number" step="0.01" required
-                    className="w-full bg-slate-900 border border-slate-700/60 rounded-lg py-2 px-3 text-white focus:outline-none focus:ring-1 focus:ring-indigo-500 font-mono font-semibold"
-                    value={editingProduct.cost_price}
-                    onChange={(e) => setEditingProduct({ ...editingProduct, cost_price: e.target.value })}
-                  />
+                  <label className="block text-slate-400 mb-1">{t('common.unit')}</label>
+                  <input type="text" value={editingProduct.unit || 'units'} onChange={(e) => setEditingProduct({ ...editingProduct, unit: e.target.value })}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg py-2 px-3 text-white" />
                 </div>
                 <div>
-                  <label className="block text-slate-400 mb-1">Sell (₹)</label>
-                  <input
-                    type="number" step="0.01" required
-                    className="w-full bg-slate-900 border border-slate-700/60 rounded-lg py-2 px-3 text-white focus:outline-none focus:ring-1 focus:ring-indigo-500 font-mono font-semibold"
-                    value={editingProduct.selling_price}
-                    onChange={(e) => setEditingProduct({ ...editingProduct, selling_price: e.target.value })}
-                  />
+                  <label className="block text-slate-400 mb-1">{t('owner.minThresholdReq')}</label>
+                  <input type="number" min="0" required value={editingProduct.low_stock_threshold} onChange={(e) => setEditingProduct({ ...editingProduct, low_stock_threshold: e.target.value })}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg py-2 px-3 text-white" />
                 </div>
                 <div>
-                  <label className="block text-amber-400 font-semibold mb-1">Restock Stock Qty</label>
-                  <input
-                    type="number" required
-                    className="w-full bg-slate-900 border border-amber-500/50 focus:border-amber-500 rounded-lg py-2 px-3 text-white focus:outline-none focus:ring-1 focus:ring-amber-500 font-bold"
-                    value={editingProduct.quantity_in_stock}
-                    onChange={(e) => setEditingProduct({ ...editingProduct, quantity_in_stock: e.target.value })}
-                  />
+                  <label className="block text-slate-400 mb-1">{t('owner.reorderQtyLabel')}</label>
+                  <input type="number" min="0" value={editingProduct.reorder_quantity || 0} onChange={(e) => setEditingProduct({ ...editingProduct, reorder_quantity: e.target.value })}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg py-2 px-3 text-white" />
                 </div>
               </div>
-
-              <div className="flex gap-3 mt-5 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setEditingProduct(null)}
-                  className="flex-1 bg-slate-900 hover:bg-slate-800 text-slate-400 py-2 px-4 rounded-lg border border-slate-800 cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="flex-1 bg-amber-600 hover:bg-amber-500 text-slate-950 font-bold py-2 px-4 rounded-lg shadow-md shadow-amber-600/10 cursor-pointer"
-                >
-                  Apply Updates
-                </button>
+              <div className="flex gap-3 pt-2">
+                <button type="button" onClick={() => setEditingProduct(null)} className="flex-1 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-slate-300 cursor-pointer">{t('common.cancel')}</button>
+                <button type="submit" className="flex-1 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-slate-950 font-bold cursor-pointer">{t('common.saveUpdates')}</button>
               </div>
             </form>
           </div>
         </div>
       )}
 
+      {/* ORDER APPROVAL MODAL */}
+      <OrderApprovalModal
+        open={Boolean(orderModalItem)}
+        item={orderModalItem}
+        merchants={merchants}
+        defaultLanguage={appLanguage}
+        onClose={() => setOrderModalItem(null)}
+        onOrderComplete={() => {
+          setOrdersRefreshKey(k => k + 1);
+          fetchDashboardData(activeBranchId);
+        }}
+        onSpeakReminder={speakOrderReminder}
+        showToast={showToast}
+      />
     </div>
   );
 };

@@ -1,6 +1,7 @@
 import React from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { LanguageProvider } from './context/LanguageContext';
 import ProtectedRoute from './components/ProtectedRoute';
 import Login from './pages/Login';
 import OwnerDashboard from './pages/OwnerDashboard';
@@ -27,38 +28,40 @@ const HomeRedirect = () => {
 
 function App() {
   return (
-    <AuthProvider>
-      <BrowserRouter>
-        <Routes>
-          {/* Public Authentication Route */}
-          <Route path="/login" element={<Login />} />
+    <LanguageProvider>
+      <AuthProvider>
+        <BrowserRouter>
+          <Routes>
+            {/* Public Authentication Route */}
+            <Route path="/login" element={<Login />} />
 
-          {/* Owner Dashboard Route (Protected to Owner role only) */}
-          <Route
-            path="/owner"
-            element={
-              <ProtectedRoute allowedRoles={['owner']}>
-                <OwnerDashboard />
-              </ProtectedRoute>
-            }
-          />
+            {/* Owner Dashboard Route (Protected to Owner role only) */}
+            <Route
+              path="/owner"
+              element={
+                <ProtectedRoute allowedRoles={['owner']}>
+                  <OwnerDashboard />
+                </ProtectedRoute>
+              }
+            />
 
-          {/* Worker Dashboard Route (Protected to Worker role only) */}
-          <Route
-            path="/worker"
-            element={
-              <ProtectedRoute allowedRoles={['worker']}>
-                <WorkerDashboard />
-              </ProtectedRoute>
-            }
-          />
+            {/* Worker Dashboard Route (Protected to Worker role only) */}
+            <Route
+              path="/worker"
+              element={
+                <ProtectedRoute allowedRoles={['worker']}>
+                  <WorkerDashboard />
+                </ProtectedRoute>
+              }
+            />
 
-          {/* Home / Fallback Routes */}
-          <Route path="/" element={<HomeRedirect />} />
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
-      </BrowserRouter>
-    </AuthProvider>
+            {/* Home / Fallback Routes */}
+            <Route path="/" element={<HomeRedirect />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </BrowserRouter>
+      </AuthProvider>
+    </LanguageProvider>
   );
 }
 

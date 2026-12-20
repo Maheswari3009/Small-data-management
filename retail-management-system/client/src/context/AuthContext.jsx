@@ -7,7 +7,6 @@ export const AuthProvider = ({ children }) => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
-  // Validate session on mount
   const checkSession = async () => {
     try {
       const response = await fetch('/api/auth/me');
@@ -30,28 +29,36 @@ export const AuthProvider = ({ children }) => {
   }, []);
 
   const login = async (identifier, password) => {
-    setLoading(true);
     setError(null);
-    try {
-      const response = await fetch('/api/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ identifier, password }),
-      });
+    const response = await fetch('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier, password }),
+    });
 
-      const data = await response.json();
-
-      if (!response.ok) {
-        throw new Error(data.error || 'Authentication failed. Please verify credentials.');
-      }
-
-      setUser(data.user);
-      return data.user;
-    } catch (err) {
-      setError(err.message);
-      setLoading(false);
-      throw err;
+    const data = await response.json();
+    if (!response.ok) {
+      setError(data.error || 'Authentication failed.');
+      throw new Error(data.error || 'Authentication failed. Please verify credentials.');
     }
+
+    setUser(data.user);
+    setLoading(false);
+    return data.user;
+  };
+
+  const updatePreferences = async (updates) => {
+    const response = await fetch('/api/auth/preferences', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(updates)
+    });
+    const data = await response.json();
+    if (!response.ok) {
+      throw new Error(data.error || 'Failed to save preferences.');
+    }
+    setUser(data.user);
+    return data.user;
   };
 
   const logout = async () => {
@@ -67,11 +74,13 @@ export const AuthProvider = ({ children }) => {
 
   const value = {
     user,
+    setUser,
     loading,
     error,
     login,
     logout,
-    checkSession
+    checkSession,
+    updatePreferences
   };
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

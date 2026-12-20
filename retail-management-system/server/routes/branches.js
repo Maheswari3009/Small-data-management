@@ -4,13 +4,12 @@ import { requireAuth, requireRole } from '../middleware/auth.js';
 
 const router = express.Router();
 
-// Helper to verify branch ownership
-export const verifyBranchOwnership = (branchId, userId, userShopId) => {
-  const branch = db.prepare(`
-    SELECT * FROM shop_details 
-    WHERE id = ? AND (owner_id = ? OR id = ?)
-  `).get(branchId, userId, userShopId);
-  return branch;
+// Helper to verify branch ownership (strict multi-tenant isolation)
+export const verifyBranchOwnership = (branchId, userId) => {
+  return db.prepare(`
+    SELECT * FROM shop_details
+    WHERE id = ? AND owner_id = ?
+  `).get(branchId, userId);
 };
 
 // @route   GET /api/branches
@@ -22,7 +21,7 @@ router.get('/', requireAuth, requireRole('owner'), (req, res) => {
     const activeShopId = req.user.shop_id;
 
     const branches = db.prepare(`
-      SELECT 
+      SELECT
         s.id,
         s.shop_name,
         COALESCE(s.branch_name, 'Main Branch') as branch_name,
@@ -33,13 +32,12 @@ router.get('/', requireAuth, requireRole('owner'), (req, res) => {
         s.owner_id,
         (SELECT COUNT(*) FROM products p WHERE p.shop_id = s.id) as product_count,
         (SELECT COUNT(*) FROM users u WHERE u.shop_id = s.id AND u.role = 'worker') as worker_count,
-        (SELECT COUNT(*) FROM products p WHERE p.shop_id = s.id AND p.quantity_in_stock < p.low_stock_threshold) as low_stock_count
+        (SELECT COUNT(*) FROM products p WHERE p.shop_id = s.id AND p.quantity_in_stock <= p.low_stock_threshold) as low_stock_count
       FROM shop_details s
-      WHERE s.owner_id = ? OR s.id = ?
+      WHERE s.owner_id = ?
       ORDER BY s.id ASC
-    `).all(ownerId, activeShopId);
+    `).all(ownerId);
 
-    // Mark current active branch
     const formatted = branches.map(b => ({
       ...b,
       is_active: b.id === activeShopId
@@ -61,31 +59,31 @@ router.get('/', requireAuth, requireRole('owner'), (req, res) => {
 router.post('/', requireAuth, requireRole('owner'), (req, res) => {
   const { shop_name, branch_name, address, contact, tax_id, hours } = req.body;
 
-  if (!branch_name || !address || !contact || !tax_id || !hours) {
-    return res.status(400).json({ error: 'Branch name, address, contact, tax ID, and operating hours are required.' });
+  if (!String(branch_name || '').trim() || !String(contact || '').trim()) {
+    return res.status(400).json({ error: 'Branch name and contact number are required.' });
   }
 
   try {
-    // Default shop_name to current shop name if not provided
-    let finalShopName = shop_name;
+    let finalShopName = String(shop_name || '').trim();
     if (!finalShopName) {
       const currentShop = db.prepare('SELECT shop_name FROM shop_details WHERE id = ?').get(req.user.shop_id);
-      finalShopName = currentShop ? currentShop.shop_name : 'Retail Store';
+      finalShopName = currentShop?.shop_name || '';
+    }
+    if (!finalShopName) {
+      return res.status(400).json({ error: 'Shop name is required.' });
     }
 
-    const insert = db.prepare(`
+    const result = db.prepare(`
       INSERT INTO shop_details (owner_id, shop_name, branch_name, address, contact, tax_id, hours)
       VALUES (?, ?, ?, ?, ?, ?, ?)
-    `);
-
-    const result = insert.run(
+    `).run(
       req.user.id,
       finalShopName,
-      branch_name,
-      address,
-      contact,
-      tax_id,
-      hours
+      String(branch_name).trim(),
+      String(address || '').trim(),
+      String(contact).trim(),
+      String(tax_id || '').trim(),
+      String(hours || '').trim()
     );
 
     const newBranch = db.prepare('SELECT * FROM shop_details WHERE id = ?').get(result.lastInsertRowid);
@@ -113,8 +111,8 @@ router.put('/:id', requireAuth, requireRole('owner'), (req, res) => {
   const branchId = parseInt(req.params.id, 10);
   const { shop_name, branch_name, address, contact, tax_id, hours } = req.body;
 
-  if (!branch_name || !address || !contact || !tax_id || !hours) {
-    return res.status(400).json({ error: 'All fields are required to update branch.' });
+  if (!String(branch_name || '').trim() || !String(contact || '').trim()) {
+    return res.status(400).json({ error: 'Branch name and contact number are required.' });
   }
 
   try {
@@ -132,7 +130,15 @@ router.put('/:id', requireAuth, requireRole('owner'), (req, res) => {
           tax_id = ?,
           hours = ?
       WHERE id = ?
-    `).run(shop_name || branch.shop_name, branch_name, address, contact, tax_id, hours, branchId);
+    `).run(
+      String(shop_name || '').trim() || branch.shop_name,
+      String(branch_name).trim(),
+      String(address || '').trim(),
+      String(contact).trim(),
+      String(tax_id || '').trim(),
+      String(hours || '').trim(),
+      branchId
+    );
 
     const updated = db.prepare('SELECT * FROM shop_details WHERE id = ?').get(branchId);
     return res.json({
@@ -157,8 +163,7 @@ router.post('/switch/:id', requireAuth, requireRole('owner'), (req, res) => {
       return res.status(403).json({ error: 'Forbidden: You do not have access to switch to this branch.' });
     }
 
-    // Update active shop_id for the owner
-    db.prepare('UPDATE users SET shop_id = ? WHERE id = ? AND role = \'owner\'').run(branchId, req.user.id);
+    db.prepare(`UPDATE users SET shop_id = ? WHERE id = ? AND role = 'owner'`).run(branchId, req.user.id);
 
     return res.json({
       message: `Switched active branch to "${branch.branch_name}".`,
@@ -172,7 +177,7 @@ router.post('/switch/:id', requireAuth, requireRole('owner'), (req, res) => {
 });
 
 // @route   GET /api/branches/all-stock-alerts
-// @desc    Get low stock products and alerts across all branches owned by owner
+// @desc    Get low stock products and alerts (with merchant info) across all branches owned by owner
 // @access  Private (Owner only)
 router.get('/all-stock-alerts', requireAuth, requireRole('owner'), (req, res) => {
   try {
@@ -180,12 +185,20 @@ router.get('/all-stock-alerts', requireAuth, requireRole('owner'), (req, res) =>
     const activeShopId = req.user.shop_id;
 
     const alerts = db.prepare(`
-      SELECT 
+      SELECT
         p.id as product_id,
         p.name as product_name,
         p.category,
         p.quantity_in_stock,
         p.low_stock_threshold,
+        COALESCE(p.unit, 'units') as unit,
+        CASE
+          WHEN COALESCE(p.reorder_quantity, 0) > 0 THEN p.reorder_quantity
+          ELSE MAX(p.low_stock_threshold * 2 - p.quantity_in_stock, p.low_stock_threshold, 5)
+        END as suggested_qty,
+        m.id as merchant_id,
+        m.name as merchant_name,
+        m.phone as merchant_phone,
         s.id as branch_id,
         s.shop_name,
         COALESCE(s.branch_name, 'Main Branch') as branch_name,
@@ -193,12 +206,12 @@ router.get('/all-stock-alerts', requireAuth, requireRole('owner'), (req, res) =>
         (SELECT n.message FROM notifications n WHERE n.product_id = p.id AND n.is_read = 0 ORDER BY n.created_at DESC LIMIT 1) as notification_message
       FROM products p
       JOIN shop_details s ON p.shop_id = s.id
-      WHERE (s.owner_id = ? OR s.id = ?)
-        AND p.quantity_in_stock < p.low_stock_threshold
+      LEFT JOIN merchants m ON p.merchant_id = m.id
+      WHERE s.owner_id = ?
+        AND p.quantity_in_stock <= p.low_stock_threshold
       ORDER BY s.id ASC, p.quantity_in_stock ASC
-    `).all(ownerId, activeShopId);
+    `).all(ownerId);
 
-    // Group alerts by branch for easy consumption
     const branchMap = {};
     alerts.forEach(item => {
       if (!branchMap[item.branch_id]) {
@@ -215,7 +228,12 @@ router.get('/all-stock-alerts', requireAuth, requireRole('owner'), (req, res) =>
         category: item.category,
         quantity_in_stock: item.quantity_in_stock,
         low_stock_threshold: item.low_stock_threshold,
-        message: item.notification_message || `Low stock alert: "${item.product_name}" has only ${item.quantity_in_stock} items remaining (threshold: ${item.low_stock_threshold}).`,
+        unit: item.unit,
+        suggested_qty: item.suggested_qty,
+        merchant_id: item.merchant_id,
+        merchant_name: item.merchant_name,
+        merchant_phone: item.merchant_phone,
+        message: item.notification_message || `Low stock alert: "${item.product_name}" has only ${item.quantity_in_stock} ${item.unit} remaining (minimum: ${item.low_stock_threshold}).`,
         notification_id: item.notification_id
       });
     });
