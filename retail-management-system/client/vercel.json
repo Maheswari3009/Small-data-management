@@ -1,0 +1,8 @@
+{
+  "rewrites": [
+    {
+      "source": "/api/(.*)",
+      "destination": "https://small-data-management.onrender.com/api/$1"
+    }
+  ]
+}
